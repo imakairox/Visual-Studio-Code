@@ -3611,6 +3611,50 @@ suite('CopilotSessionLauncher background compaction threshold', () => {
 		// Tier long_context (200k) is capped by the capability override (100k), so 60k -> 0.6.
 		assert.deepStrictEqual(configs.at(-1)?.state?.infiniteSessions, { enabled: true, backgroundCompactionThreshold: 0.6 });
 	});
+
+	test('uses the selected long_context tier budget without clamping to the standard window', async () => {
+		const { configs, client } = createThresholdCapture();
+		const launcher = createTestLauncher(undefined, { [CopilotCliConfigKey.BackgroundCompactionThreshold]: 60_000 });
+		const contextSizeProperty = createContextSizeConfigSchemaPropertyFromLimits(200_000, 1_000_000)!;
+		const availableModels = () => [{
+			provider: 'copilot' as const,
+			id: 'model-1',
+			name: 'model-1',
+			maxPromptTokens: 200_000,
+			supportsVision: false,
+			configSchema: {
+				type: 'object' as const,
+				properties: {
+					[ContextSizeConfigKey]: contextSizeProperty,
+				},
+			},
+		}];
+		const longContextWindow = 1_000_000;
+		const basePlan = basePlanFor(client, { availableModels });
+
+		// Selecting the 1M long_context tier should measure against 1M, not the 200K standard window.
+		const longModel = { id: 'model-1', config: { [ContextSizeConfigKey]: 1_000_000 } };
+		store.add(await launcher.launch({ ...basePlan, kind: 'create', model: longModel, longContextWindow, isEphemeral: false }, testRuntime));
+		assert.deepStrictEqual(configs.at(-1)?.state?.infiniteSessions, { enabled: true, backgroundCompactionThreshold: 0.06 });
+
+		// Default tier still measures against the 200K standard window.
+		const defaultModel = { id: 'model-1', config: { [ContextSizeConfigKey]: 200_000 } };
+		store.add(await launcher.launch({ ...basePlan, kind: 'create', model: defaultModel, longContextWindow, isEphemeral: false }, testRuntime));
+		assert.deepStrictEqual(configs.at(-1)?.state?.infiniteSessions, { enabled: true, backgroundCompactionThreshold: 0.3 });
+	});
+
+	test('uses longContextWindow fallback without clamping to the standard window', async () => {
+		const { configs, client } = createThresholdCapture();
+		const launcher = createTestLauncher(undefined, { [CopilotCliConfigKey.BackgroundCompactionThreshold]: 60_000 });
+		// No contextSize enum — fallback uses longContextWindow directly.
+		const availableModels = () => [{ provider: 'copilot' as const, id: 'model-1', name: 'model-1', maxPromptTokens: 200_000, supportsVision: false }];
+		const basePlan = basePlanFor(client, { availableModels });
+		const longModel = { id: 'model-1', config: { [ContextSizeConfigKey]: 1_000_000 } };
+
+		store.add(await launcher.launch({ ...basePlan, kind: 'create', model: longModel, longContextWindow: 1_000_000, isEphemeral: false }, testRuntime));
+		// Should use 1M, not clamped to 200K.
+		assert.deepStrictEqual(configs.at(-1)?.state?.infiniteSessions, { enabled: true, backgroundCompactionThreshold: 0.06 });
+	});
 });
 
 suite('CopilotSessionLauncher ExP assignment context', () => {

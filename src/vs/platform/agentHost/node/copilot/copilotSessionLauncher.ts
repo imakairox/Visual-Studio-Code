@@ -820,10 +820,15 @@ function resolveBackgroundCompactionEffectiveWindow(model: ModelSelection | unde
 	if (tier !== undefined) {
 		const tierSize = getContextSizeForTier(property, tier);
 		if (typeof tierSize === 'number' && Number.isFinite(tierSize) && tierSize > 0) {
+			// Use the tier's budget directly; only capability overrides cap it.
+			// Capping a 1M long_context tier by the catalog's 200K standard window would miscalculate the ratio.
+			if (tier === 'long_context') {
+				return overrideMax !== undefined ? Math.min(tierSize, overrideMax) : tierSize;
+			}
 			return catalogMax !== undefined ? Math.min(tierSize, catalogMax) : tierSize;
 		}
 		if (tier === 'long_context' && typeof longContextWindow === 'number' && Number.isFinite(longContextWindow) && longContextWindow > 0) {
-			return catalogMax !== undefined ? Math.min(longContextWindow, catalogMax) : longContextWindow;
+			return overrideMax !== undefined ? Math.min(longContextWindow, overrideMax) : longContextWindow;
 		}
 	}
 
