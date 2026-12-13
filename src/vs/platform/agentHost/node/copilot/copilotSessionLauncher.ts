@@ -668,6 +668,12 @@ function isContextTier(value: unknown): value is ContextTier {
 	return modelContextTiers.some(contextTier => contextTier === value);
 }
 
+function getEffectiveModelAndOmitted(originalModel: ModelSelection | undefined, policy: CopilotManagedModelPolicy | undefined): { effectiveModel: ModelSelection | undefined; omittedContextDefault: boolean } {
+	const effectiveModel = policy ? omitCopilotManagedModelDefaults(originalModel, policy) : originalModel;
+	const omittedContextDefault = originalModel?.config?.[ContextSizeConfigKey] !== undefined && effectiveModel?.config?.[ContextSizeConfigKey] === undefined;
+	return { effectiveModel, omittedContextDefault };
+}
+
 function getCopilotSdkErrorCode(err: unknown): number | undefined {
 	if (typeof err !== 'object' || err === null) {
 		return undefined;
@@ -777,9 +783,9 @@ export function toRuntimeReasoningEffort(model: ModelSelection | undefined, effo
 /** Resolves the SDK's background compaction field for a launch plan. */
 function resolveBackgroundCompactionThresholdForPlan(configurationService: Pick<IAgentConfigurationService, 'getRootValue'>, plan: CopilotSessionLaunchPlan, logService: ILogService, policy?: CopilotManagedModelPolicy, modelCapabilities?: ModelCapabilitiesOverride): { backgroundCompactionThreshold?: number } {
 	const effectivePlan = plan.kind === 'resume' ? plan.fallback : plan;
-	const effectiveModel = policy ? omitCopilotManagedModelDefaults(effectivePlan.model, policy) : effectivePlan.model;
+	const { effectiveModel, omittedContextDefault } = getEffectiveModelAndOmitted(effectivePlan.model, policy);
 	const catalogModel = findBackgroundCompactionCatalogModel(effectiveModel?.id ?? effectivePlan.model?.id, plan);
-	const effectiveWindow = resolveBackgroundCompactionEffectiveWindow(effectiveModel, catalogModel, effectivePlan.longContextWindow, effectivePlan.freeLongContext, policy, modelCapabilities);
+	const effectiveWindow = resolveBackgroundCompactionEffectiveWindow(effectiveModel, catalogModel, effectivePlan.longContextWindow, effectivePlan.freeLongContext, policy, modelCapabilities, omittedContextDefault);
 	return resolveBackgroundCompactionThreshold(configurationService, plan.sessionId, logService, effectiveWindow);
 }
 
@@ -795,11 +801,14 @@ function findBackgroundCompactionCatalogModel(modelId: string | undefined, plan:
  * Resolves the window an absolute threshold is measured against.
  * Without a selection, the catalog default wins when present, else the model window.
  */
-function resolveBackgroundCompactionEffectiveWindow(model: ModelSelection | undefined, catalogModel: Pick<IAgentModelInfo, 'maxPromptTokens' | 'maxContextWindow' | 'configSchema'> | undefined, longContextWindow?: number, freeLongContext?: boolean, policy?: CopilotManagedModelPolicy, modelCapabilities?: ModelCapabilitiesOverride): number | undefined {
+function resolveBackgroundCompactionEffectiveWindow(model: ModelSelection | undefined, catalogModel: Pick<IAgentModelInfo, 'maxPromptTokens' | 'maxContextWindow' | 'configSchema'> | undefined, longContextWindow?: number, freeLongContext?: boolean, policy?: CopilotManagedModelPolicy, modelCapabilities?: ModelCapabilitiesOverride, omittedContextDefault?: boolean): number | undefined {
 	const property = catalogModel?.configSchema?.properties?.[ContextSizeConfigKey];
 	const overrideMax = getBackgroundCompactionCapabilityMaxTokens(modelCapabilities);
 
-	let tier = getCopilotContextTier(model, longContextWindow, freeLongContext);
+	let tier: ContextTier | undefined;
+	if (!omittedContextDefault) {
+		tier = getCopilotContextTier(model, longContextWindow, freeLongContext);
+	}
 	if (tier === undefined && policy !== undefined) {
 		const policyTier = policy.values?.contextTier;
 		if (policyTier !== undefined && isContextTier(policyTier)) {
@@ -1530,8 +1539,7 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 	}
 
 	private async _createSession(plan: ICopilotCreateSessionLaunchPlan, config: ICopilotSessionConfig, sandboxConfig: (session: CopilotSessionWrapper['session']) => Promise<void>, runtime: ICopilotSessionRuntime, policy: CopilotManagedModelPolicy | undefined, customAgentHooksEnabled: boolean, hooksEnabled: boolean): Promise<CopilotSessionWrapper> {
-		const model = policy ? omitCopilotManagedModelDefaults(plan.model, policy) : plan.model;
-		const omittedContextDefault = plan.model?.config?.[ContextSizeConfigKey] !== undefined && model?.config?.[ContextSizeConfigKey] === undefined;
+		const { effectiveModel: model, omittedContextDefault } = getEffectiveModelAndOmitted(plan.model, policy);
 		const workspaceTrust = this._configurationService.getRootValue(platformRootSchema, AgentHostWorkspaceTrustConfigKey);
 		const trustWorkingDirectory = getCopilotWorkingDirectoryTrust(plan, workspaceTrust);
 		if (trustWorkingDirectory && plan.workingDirectory) {

@@ -43,7 +43,7 @@ import { withAgentToolFullReferenceName, withAgentToolOrigin } from '../../commo
 import { readChatSandboxState, readSessionSandboxState } from '../../common/meta/agentSandboxStateMeta.js';
 import { ISessionDataService } from '../../common/sessionDataService.js';
 import { CopilotCliConfigKey, CopilotCliVSCodeAssignmentContextKey, copilotCliConfigSchema } from '../../common/copilotCliConfig.js';
-import { ContextSizeConfigKey, createContextSizeConfigSchemaPropertyFromLimits } from '../../common/agentModelConfiguration.js';
+import { ContextSizeConfigKey, createContextSizeConfigSchemaPropertyFromLimits, modelConfigurationSourceKey } from '../../common/agentModelConfiguration.js';
 import { reasoningEffortLevels } from '../../common/reasoningEffort.js';
 import { autoModeTiers, isAutoAdvertisedAsFusion, setAdvertisedAutoModeTiers } from '../../common/autoModeTiers.js';
 import { SEMANTIC_SEARCH_TOOL_NAME } from '../../common/semanticSearchConstants.js';
@@ -3518,7 +3518,7 @@ suite('CopilotSessionLauncher background compaction threshold', () => {
 	test('uses the managed-policy default tier when the picker holds a default value', async () => {
 		const { omitCopilotManagedModelDefaults } = await import('../../node/copilot/copilotManagedModelConfiguration.js');
 		const managedPolicy = { values: { model: 'model-1', contextTier: 'long_context' as const }, meta: {}, layers: [] } as unknown as Parameters<typeof omitCopilotManagedModelDefaults>[1];
-		const modelWithDefault = { id: 'model-1', config: { [ContextSizeConfigKey]: 100_000 } } as unknown as ModelSelection;
+		const modelWithDefault = { id: 'model-1', config: { [ContextSizeConfigKey]: 100_000, [modelConfigurationSourceKey(ContextSizeConfigKey)]: 'default' } } as unknown as ModelSelection;
 		const effective = omitCopilotManagedModelDefaults(modelWithDefault, managedPolicy);
 		assert.strictEqual(effective?.config?.[ContextSizeConfigKey], undefined);
 		const { getCopilotContextTier } = await import('../../node/copilot/copilotSessionLauncher.js');
