@@ -467,7 +467,7 @@ suite('AgentHostCopilotCliSettingsContribution', () => {
 
 		// The shared forwarder dispatches one RootConfigChanged per key; merge them
 		// and assert the full forwarded set (order-independent).
-		assert.strictEqual(agentHostService.dispatchedActions.length, 26);
+		assert.strictEqual(agentHostService.dispatchedActions.length, 27);
 		const merged = Object.assign({}, ...agentHostService.dispatchedActions.map(a => (a.action as IRootConfigChangedAction).config));
 		assert.deepStrictEqual(merged, {
 			[CopilotCliConfigKey.CopilotSdkLogLevel]: 'trace',
@@ -679,6 +679,7 @@ suite('AgentHostCopilotCliSettingsContribution', () => {
 			[CopilotCliConfigKey.BackgroundCompactionThreshold]: fullSchema[CopilotCliConfigKey.BackgroundCompactionThreshold],
 		}));
 		await flush();
+		agentHostService.dispatchedActions.length = 0;
 
 		for (const value of [0.3, 60_000, 0.5]) {
 			await configurationService.setUserConfiguration(CopilotSummarizeThresholdSettingId, value);
@@ -704,6 +705,7 @@ suite('AgentHostCopilotCliSettingsContribution', () => {
 			[CopilotCliConfigKey.BackgroundCompactionThreshold]: fullSchema[CopilotCliConfigKey.BackgroundCompactionThreshold],
 		}));
 		await flush();
+		agentHostService.dispatchedActions.length = 0;
 
 		for (const value of [undefined, 0, 1.5, '0.8']) {
 			await configurationService.setUserConfiguration(CopilotSummarizeThresholdSettingId, value as unknown as number);
@@ -924,6 +926,7 @@ suite('AgentHostCopilotCliSettingsContribution', () => {
 			[CopilotCliConfigKey.AutoModeTierOverride]: '',
 			[CopilotCliConfigKey.ModelCapabilityOverrides]: { 'preview-model-x': { family: 'claude-opus-4-8' } },
 			[CopilotCliConfigKey.EnableShellInitScript]: false,
+			[CopilotCliConfigKey.BackgroundCompactionThreshold]: 0,
 		}));
 		await flush();
 

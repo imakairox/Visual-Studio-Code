@@ -804,6 +804,8 @@ function findBackgroundCompactionCatalogModel(modelId: string | undefined, plan:
 function resolveBackgroundCompactionEffectiveWindow(model: ModelSelection | undefined, catalogModel: Pick<IAgentModelInfo, 'maxPromptTokens' | 'maxContextWindow' | 'configSchema'> | undefined, longContextWindow?: number, freeLongContext?: boolean, policy?: CopilotManagedModelPolicy, modelCapabilities?: ModelCapabilitiesOverride, omittedContextDefault?: boolean): number | undefined {
 	const property = catalogModel?.configSchema?.properties?.[ContextSizeConfigKey];
 	const overrideMax = getBackgroundCompactionCapabilityMaxTokens(modelCapabilities);
+	const catalogMaxBase = catalogModel?.maxPromptTokens ?? catalogModel?.maxContextWindow ?? (typeof longContextWindow === 'number' && Number.isFinite(longContextWindow) && longContextWindow > 0 ? longContextWindow : undefined);
+	const catalogMax = overrideMax ?? catalogMaxBase;
 
 	let tier: ContextTier | undefined;
 	if (!omittedContextDefault) {
@@ -818,10 +820,10 @@ function resolveBackgroundCompactionEffectiveWindow(model: ModelSelection | unde
 	if (tier !== undefined) {
 		const tierSize = getContextSizeForTier(property, tier);
 		if (typeof tierSize === 'number' && Number.isFinite(tierSize) && tierSize > 0) {
-			return overrideMax !== undefined ? Math.min(tierSize, overrideMax) : tierSize;
+			return catalogMax !== undefined ? Math.min(tierSize, catalogMax) : tierSize;
 		}
 		if (tier === 'long_context' && typeof longContextWindow === 'number' && Number.isFinite(longContextWindow) && longContextWindow > 0) {
-			return overrideMax !== undefined ? Math.min(longContextWindow, overrideMax) : longContextWindow;
+			return catalogMax !== undefined ? Math.min(longContextWindow, catalogMax) : longContextWindow;
 		}
 	}
 
@@ -830,8 +832,6 @@ function resolveBackgroundCompactionEffectiveWindow(model: ModelSelection | unde
 		contextSize = typeof property?.default === 'number' && Number.isFinite(property.default) && property.default > 0 ? property.default : undefined;
 	}
 
-	const catalogMaxBase = catalogModel?.maxPromptTokens ?? catalogModel?.maxContextWindow ?? (typeof longContextWindow === 'number' && Number.isFinite(longContextWindow) && longContextWindow > 0 ? longContextWindow : undefined);
-	const catalogMax = overrideMax ?? catalogMaxBase;
 	return contextSize !== undefined && catalogMax !== undefined ? Math.min(contextSize, catalogMax) : contextSize ?? catalogMax;
 }
 
