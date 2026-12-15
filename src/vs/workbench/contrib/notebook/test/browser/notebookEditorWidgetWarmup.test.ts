@@ -27,6 +27,7 @@ import { IWebviewElement, IWebviewService, WebviewMessageReceivedEvent } from '.
 import { ICommonCellInfo, IInsetRenderOutput, INotebookEditorViewState, RenderOutputType } from '../../browser/notebookBrowser.js';
 import { getDefaultNotebookCreationOptions, NotebookEditorWidget } from '../../browser/notebookEditorWidget.js';
 import { INotebookEditorService } from '../../browser/services/notebookEditorService.js';
+import { NOTEBOOK_WEBVIEW_BOUNDARY } from '../../browser/view/notebookCellList.js';
 import { BackLayerWebView, INotebookDelegateForWebview, IResolvedBackLayerWebview } from '../../browser/view/renderers/backLayerWebView.js';
 import { IMarkupCellInitialization } from '../../browser/view/renderers/webviewMessages.js';
 import { CodeCellViewModel } from '../../browser/viewModel/codeCellViewModel.js';
@@ -191,7 +192,8 @@ suite('NotebookEditorWidget markdown renderer warmup', () => {
 	let widget: TestNotebookEditorWidget;
 
 	setup(() => {
-		clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date', 'requestAnimationFrame', 'cancelAnimationFrame'] });
+		// Keep the shared DOM frame runner on native frames so restoring the clock cannot drop a pending frame.
+		clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
 		services = createServices();
 		widget = disposables.add(services.createInstance(TestNotebookEditorWidget, {
 			...getDefaultNotebookCreationOptions(),
@@ -201,14 +203,7 @@ suite('NotebookEditorWidget markdown renderer warmup', () => {
 	});
 
 	teardown(() => {
-		// The shared animation frame runner of `mainWindow` (see `DOM.scheduleAtNextAnimationFrame`) requests
-		// one native frame at a time. Run a frame requested through the fake clock before restoring it,
-		// otherwise the runner keeps waiting for that frame and later tests never get an animation frame.
-		try {
-			clock.runToFrame();
-		} finally {
-			clock.restore();
-		}
+		clock.restore();
 	});
 
 	function createServices(): TestInstantiationService {
@@ -344,7 +339,7 @@ suite('NotebookEditorWidget markdown renderer warmup', () => {
 				visibilityAtInitializeMarkup: recorded.visibilityAtInitializeMarkup,
 				visibilityAfterAttach: recorded.element.style.visibility,
 				initializeMarkupCellCounts: recorded.initializeMarkupCalls.map(c => c.length),
-				updateScrollTopsCount: recorded.updateScrollTopsCalls.length,
+				hasWarmupOffsetUpdate: recorded.updateScrollTopsCalls.some(batch => batch.some(u => u.top < NOTEBOOK_WEBVIEW_BOUNDARY)),
 			},
 			{
 				attachCount: 1,
@@ -352,7 +347,7 @@ suite('NotebookEditorWidget markdown renderer warmup', () => {
 				visibilityAtInitializeMarkup: ['hidden'],
 				visibilityAfterAttach: 'visible',
 				initializeMarkupCellCounts: [1],
-				updateScrollTopsCount: 1,
+				hasWarmupOffsetUpdate: true,
 			}
 		);
 	});
@@ -376,7 +371,7 @@ suite('NotebookEditorWidget markdown renderer warmup', () => {
 		await setModelPromise;
 		const attachedAfterTimeout = attachCount;
 
-		// Webview resolves AFTER timeout; cancelled warmup must not send initializeMarkup(visible: false).
+		// Webview resolves AFTER timeout; cancelled warmup must not send initializeMarkup(visible: false) or pre-attach offsets.
 		recorded.resolveWebview();
 		await clock.tickAsync(0);
 
@@ -386,7 +381,7 @@ suite('NotebookEditorWidget markdown renderer warmup', () => {
 				attachedAfterTimeout,
 				visibilityAtCreateWebview: recorded.visibilityAtCreateWebview,
 				initializeMarkupCallsAfterLateResolve: recorded.initializeMarkupCalls.length,
-				updateScrollTopsCallsAfterLateResolve: recorded.updateScrollTopsCalls.length,
+				stalePreAttachOffsets: recorded.updateScrollTopsCalls.flat().filter(u => u.top < NOTEBOOK_WEBVIEW_BOUNDARY),
 				visibilityAfterLateResolve: recorded.element.style.visibility,
 			},
 			{
@@ -394,7 +389,7 @@ suite('NotebookEditorWidget markdown renderer warmup', () => {
 				attachedAfterTimeout: 1,
 				visibilityAtCreateWebview: [''],
 				initializeMarkupCallsAfterLateResolve: 0,
-				updateScrollTopsCallsAfterLateResolve: 0,
+				stalePreAttachOffsets: [],
 				visibilityAfterLateResolve: 'visible',
 			}
 		);
@@ -426,13 +421,13 @@ suite('NotebookEditorWidget markdown renderer warmup', () => {
 				attachCount,
 				visibilityAfterTimeout,
 				initializeMarkupCalls: recorded.initializeMarkupCalls.length,
-				updateScrollTopsCallsAfterLateAck: recorded.updateScrollTopsCalls.length,
+				stalePreAttachOffsets: recorded.updateScrollTopsCalls.flat().filter(u => u.top < NOTEBOOK_WEBVIEW_BOUNDARY),
 			},
 			{
 				attachCount: 1,
 				visibilityAfterTimeout: 'visible',
 				initializeMarkupCalls: 1,
-				updateScrollTopsCallsAfterLateAck: 0,
+				stalePreAttachOffsets: [],
 			}
 		);
 	});
