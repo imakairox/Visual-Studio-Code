@@ -27,7 +27,7 @@ import { IEnvironmentMainService } from '../../environment/electron-main/environ
 import { createDecorator, IInstantiationService } from '../../instantiation/common/instantiation.js';
 import { ILifecycleMainService, IRelaunchOptions } from '../../lifecycle/electron-main/lifecycleMainService.js';
 import { ILogService } from '../../log/common/log.js';
-import { FocusMode, IApplicationBadge, ICommonNativeHostService, INativeAppWindow, INativeAppWindows, INativeHostOptions, INativeSystemWideKeybinding, INativeSystemWideKeybindingResult, INativeZipFile, INativeZipOptions, INativeZipProgress, INativeZipResult, IOpenAgentsWindowOptions, IOSProperties, IOSProxy, IOSProxyConfig, IOSStatistics, IStartTracingOptions, IToastOptions, IToastResult, PowerSaveBlockerType, SystemIdleState, ThermalState } from '../common/native.js';
+import { FocusMode, IApplicationBadge, ICommonNativeHostService, INativeAppWindow, INativeAppWindows, INativeHostOptions, INativeSystemWideKeybinding, INativeSystemWideKeybindingResult, INativeZipFile, INativeZipOptions, INativeZipProgress, INativeZipResult, IOpenAgentsWindowOptions, IOSProperties, IOSProxy, IOSProxyConfig, IOSStatistics, IStartTracingOptions, IToastOptions, IToastResult, IWindowFocusOptions, PowerSaveBlockerType, SystemIdleState, ThermalState } from '../common/native.js';
 import { excludeOwnWindowSources, getScreenWindowId, getWindowSourceId, OrderedAppWindow, orderAppWindows } from '../common/appWindows.js';
 import { AppWindowCaptureFeedback, IAppWindowCaptureFeedbackOptions, IAppWindowCaptureOverlay } from './appWindowCaptureFeedback.js';
 import { captureMacWindow, getMacScreenWindows } from './macScreenWindows.js';
@@ -60,6 +60,7 @@ import { AgentHostEditorUpdate, AgentsWindowInvitationState, IAgentHostEditorSta
 import { IApplicationStorageMainService } from '../../storage/electron-main/storageMainService.js';
 import { isOnBatteryPower, isPowerSaveBlockerStarted, onDidChangeOnBatteryPower, startPowerSaveBlocker, stopPowerSaveBlocker } from './power.js';
 import { MouseMoveForwarder } from './mouseMoveForwarder.js';
+import { WindowAttention } from './windowAttention.js';
 import { isValidAssignmentContext } from '../../telemetry/common/assignmentContext.js';
 
 /**
@@ -606,9 +607,17 @@ export class NativeHostMainService extends Disposable implements INativeHostMain
 		}
 	}
 
-	async focusWindow(windowId: number | undefined, options?: INativeHostOptions & { mode?: FocusMode }): Promise<void> {
+	private readonly windowAttention = new WindowAttention(() => [...this.windowsMainService.getWindows(), ...this.auxiliaryWindowsMainService.getWindows()]);
+
+	async focusWindow(windowId: number | undefined, options?: INativeHostOptions & IWindowFocusOptions): Promise<void> {
 		const window = this.windowById(options?.targetWindowId, windowId);
-		window?.focus({ mode: options?.mode ?? FocusMode.Transfer });
+		if (window) {
+			this.windowAttention.focus(window, options);
+		}
+	}
+
+	async clearWindowAttention(_windowId: number | undefined, keys: readonly string[], through: number, eventId?: string): Promise<void> {
+		this.windowAttention.clear(keys, through, eventId);
 	}
 
 	async setMinimumSize(windowId: number | undefined, width: number | undefined, height: number | undefined): Promise<void> {

@@ -1449,6 +1449,7 @@ export class TestHostService implements IHostService {
 	}
 
 	async focus(): Promise<void> { }
+	async clearWindowAttention(): Promise<void> { }
 	async moveTop(): Promise<void> { }
 	async getCursorScreenPoint(): Promise<undefined> { return undefined; }
 

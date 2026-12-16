@@ -65,6 +65,7 @@ import { ChatProvidersConfigKey, ChatProvidersSettingId, toAgentHostChatHarness 
 import { observableConfigValue } from '../../../../../../platform/observable/common/platformObservableUtils.js';
 import { readAgentDevContainerWorktreeMetadata, withAgentDevContainerWorktreeMetadata, type IAgentDevContainerWorktreeMetadata } from '../../../../../../platform/agentHost/common/meta/agentDevContainerWorktreeMeta.js';
 import { readAgentMessageDelegationMeta } from '../../../../../../platform/agentHost/common/meta/agentMessageDelegationMeta.js';
+import { readToolCallMeta } from '../../../../../../platform/agentHost/common/meta/agentToolCallMeta.js';
 import { readAgentCustomizationMeta } from '../../../../../../platform/agentHost/common/meta/agentCustomizationMeta.js';
 import { getAgentModelPolicyError, IAgentModelPreferences, resolveAgentModelPreference, resolveAgentModelPreferences, resolveAgentReasoningEffort } from '../../../../chat/common/promptSyntax/languageProviders/promptModelResolver.js';
 import { readAgentHeadBranchPullRequest, toAgentHeadBranchPullRequestMeta } from '../../../../../../platform/agentHost/common/meta/agentSessionGitHubReferences.js';
@@ -77,7 +78,8 @@ import { readChatSandboxState, readChatSandboxStates, readSessionSandboxState, t
 import type { IAgentSubscription } from '../../../../../../platform/agentHost/common/state/agentSubscription.js';
 import { ResolveSessionConfigResult, type SessionConfigPropertySchema, type SessionConfigSchema, type SessionConfigValueItem } from '../../../../../../platform/agentHost/common/state/protocol/commands.js';
 import { AgentCustomization, ChangesSummary, type ChatConfigState, ChatInteractivity as ProtocolChatInteractivity, ChatOriginKind as ProtocolChatOriginKind, type CanvasState, type ChatOrigin, type ClientPluginCustomization, Customization, CustomizationEnablementKind, CustomizationLoadStatus, CustomizationType, type CustomizationEnablement, McpServerStatus, type Message, MessageKind, ModelSelection, type PluginCustomization, type ProtectedResourceMetadata, SessionStatus as ProtocolSessionStatus, RootConfigState, RootState, SearchLifecycleStatus, SearchResultKind, type SessionActiveClient, SessionState, SessionSummary, type Changeset } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
-import { SessionOriginKind, type SessionOrigin } from '../../../../../../platform/agentHost/common/state/protocol/channels-session/state.js';
+import { ToolCallStatus } from '../../../../../../platform/agentHost/common/state/protocol/channels-chat/state.js';
+import { SessionInputRequestKind, SessionOriginKind, type SessionOrigin } from '../../../../../../platform/agentHost/common/state/protocol/channels-session/state.js';
 import { isActionKnownToVersion } from '../../../../../../platform/agentHost/common/state/protocol/version/registry.js';
 import { ActionType, isChatAction, isSessionAction, NotificationType, type SessionSummaryChanges } from '../../../../../../platform/agentHost/common/state/sessionActions.js';
 import { AHP_SESSION_NOT_FOUND, AhpErrorCodes, ClientProtocolError, JsonRpcErrorCodes, ProtocolError } from '../../../../../../platform/agentHost/common/state/sessionProtocol.js';
@@ -101,7 +103,8 @@ import { AgentHostCanvas } from '../../../../canvases/common/agentHostCanvas.js'
 import { openCanvasWithExtensionConsent } from '../../../../canvases/common/agentHostCanvasConsent.js';
 import type { ICanvasOpenOptions } from '../../../../../common/canvasReference.js';
 import { ChatMode } from '../../../../chat/common/chatModes.js';
-import { IChatSendRequestOptions, IChatService, type IChatModelReference } from '../../../../chat/common/chatService/chatService.js';
+import { getChatCompletionEventId, getToolInputEventId } from '../../../../chat/common/chatNotification.js';
+import { IChatSendRequestOptions, IChatService, IChatToolInvocation, type IChatModelReference } from '../../../../chat/common/chatService/chatService.js';
 import type { IChatResponseModel } from '../../../../chat/common/model/chatModel.js';
 import { IChatSessionsService } from '../../../../chat/common/chatSessionsService.js';
 import { assertAutomationSessionTemplate, IAutomationSessionTemplate } from '../../../../chat/common/automations/automation.js';
@@ -118,7 +121,7 @@ import { buildMutableConfigSchema, IAgentHostMcpServer, IAgentHostSessionsProvid
 import { agentHostSessionWorkspaceKey, buildAgentHostChatWorkspaceWithScratchFolders, type IFolderGitHubInfoResolver, withoutScratchFolders } from '../../../common/agentHostSessionWorkspace.js';
 import { USE_WORKTREE_SETTING, isSessionConfigComplete } from '../../../common/sessionConfig.js';
 import { linkKey } from '../../../common/sessionLinks.js';
-import { BRANCH_CHANGES_CHANGESET_ID, ChatInteractivity, ChatModelSource, ChatOriginKind, DEFAULT_CHAT_CAPABILITIES, effectiveChatInteractivity, getGitHubPullRequestRefs, getHighestPriorityPullRequestIcon, getNestedChatDefaultChangesetId, getSessionOwnedGitHubPullRequestRefs, IChat, IChatCapabilities, IGitHubInfo, IGitHubIssueRef, IGitHubPullRequestRef, isActiveSessionStatus, ISession, ISessionAgentRef, ISessionApplication, ISessionEnvironment, ISessionArtifact, ISessionCanvas, ISessionCanvasDefinition, ISessionCapabilities, ISessionChangesSummary, ISessionChatCustomization, ISessionChangeset, ISessionCreationReference, ISessionFileChange, ISessionFolder, ISessionPreparationProgress, ISessionTurnFileChange, ISessionType, ISessionWorkspace, ISessionWorkspaceBrowseAction, ISideChatSelection, SessionArtifactKind, sessionFileChangesEqual, sessionWorkspaceEqual, SessionRemoteConnectionFailureReason, SessionRemoteConnectionStatus, SessionStatus, SessionTypeAuthRequirement, toSessionId, UNCOMMITTED_CHANGES_CHANGESET_ID, type SessionCanvasDefinitionSnapshot } from '../../../../../services/sessions/common/session.js';
+import { BRANCH_CHANGES_CHANGESET_ID, ChatInteractivity, ChatModelSource, ChatOriginKind, DEFAULT_CHAT_CAPABILITIES, effectiveChatInteractivity, getGitHubPullRequestRefs, getHighestPriorityPullRequestIcon, getNestedChatDefaultChangesetId, getSessionOwnedGitHubPullRequestRefs, IChat, IChatCapabilities, IGitHubInfo, IGitHubIssueRef, IGitHubPullRequestRef, isActiveSessionStatus, ISession, ISessionAgentRef, ISessionApplication, ISessionEnvironment, ISessionArtifact, ISessionCanvas, ISessionCanvasDefinition, ISessionCapabilities, ISessionChangesSummary, ISessionChatCustomization, ISessionChangeset, ISessionCreationReference, ISessionFileChange, ISessionFolder, ISessionPendingInput, ISessionPreparationProgress, ISessionTurnFileChange, ISessionType, ISessionWorkspace, ISessionWorkspaceBrowseAction, ISideChatSelection, SessionArtifactKind, sessionFileChangesEqual, sessionWorkspaceEqual, SessionRemoteConnectionFailureReason, SessionRemoteConnectionStatus, SessionStatus, SessionTypeAuthRequirement, toSessionId, UNCOMMITTED_CHANGES_CHANGESET_ID, type SessionCanvasDefinitionSnapshot } from '../../../../../services/sessions/common/session.js';
 import { dedupeLinks, partitionSessionArtifacts, type IRecordedGitHubReference } from './agentHostSessionArtifacts.js';
 import { AgentHostArtifactIntegrations, mapArtifactModelChats } from './agentHostArtifactIntegrations.js';
 import { AgentHostOperationSignIn } from '../../../../chat/browser/agentSessions/agentHost/agentHostOperationSignIn.js';
@@ -2579,6 +2582,37 @@ export class AgentHostSessionAdapter extends Disposable implements ISession {
 			return this._defaultChatBackendUri.get();
 		}
 		return chatResource.fragment ? this._additionalChats.get(chatResource.fragment)?.backendUri : undefined;
+	}
+
+	readonly getCompletionEventId = getChatCompletionEventId;
+
+	observePendingInput(chat: URI): IObservable<ISessionPendingInput | Error | null | undefined> {
+		const subscription = createActiveSessionSubscriptionObs<SessionState>(this._options, constObservable(true), StateComponents.Session, constObservable(this.backendUri));
+		return derived(reader => {
+			const state = subscription.read(reader).read(reader);
+			if (!state || state instanceof Error) {
+				return state;
+			}
+			const resource = isEqual(chat, this.resource) ? state.defaultChat : this.getBackendChatResource(chat)?.toString();
+			const input = state.inputNeeded?.find(entry => entry.chat === resource && entry.kind !== SessionInputRequestKind.ToolClientExecution);
+			if (!input || input.kind === SessionInputRequestKind.ToolClientExecution) {
+				return null;
+			}
+			// ChatInput request IDs can be reused after resolution. Neither they nor unknown
+			// input kinds provide a shared occurrence, so only track the opaque queue entry.
+			if (input.kind !== SessionInputRequestKind.ToolConfirmation && input.kind !== SessionInputRequestKind.ToolAuthentication) {
+				return { id: input.id };
+			}
+			const tool = input.toolCall;
+			const stage = tool.status === ToolCallStatus.PendingResultConfirmation ? IChatToolInvocation.StateKind.WaitingForPostApproval
+				: tool.status === ToolCallStatus.AuthRequired ? IChatToolInvocation.StateKind.WaitingForAuthentication
+					: IChatToolInvocation.StateKind.WaitingForConfirmation;
+			const generation = readToolCallMeta(tool)['vscode.confirmationGeneration'];
+			// Older hosts reuse the same queue entry for re-asks. Use timestamp-only attention there.
+			const eventId = stage === IChatToolInvocation.StateKind.WaitingForPostApproval ? getToolInputEventId(tool.toolCallId, stage)
+				: generation === undefined ? undefined : getToolInputEventId(tool.toolCallId, stage, generation);
+			return { id: input.id, eventId };
+		});
 	}
 
 	/** Whether the host advertises the chat as a move source; a session's default chat never is. */

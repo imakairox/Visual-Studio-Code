@@ -44,7 +44,7 @@ import type { InitializeResult } from '../../../../../../platform/agentHost/comm
 import { BackgroundWorkKind, type BackgroundShellWork, type BackgroundSubagentWork, type BackgroundWork } from '../../../../../../platform/agentHost/common/state/protocol/channels-chat/state.js';
 import { toCopilotBackgroundShellMeta } from '../../../../../../platform/agentHost/common/meta/copilotBackgroundWorkMeta.js';
 import { ResourceType, type ResolveSessionConfigResult, type SessionConfigCompletionsResult, type SessionConfigSchema } from '../../../../../../platform/agentHost/common/state/protocol/commands.js';
-import { AutomationRunOriginKind, AutomationRunStatus, ChatInteractivity as ProtocolChatInteractivity, ChatOriginKind as ProtocolChatOriginKind, CustomizationEnablementKind, CustomizationLoadStatus, CustomizationType, McpServerStatus, MessageKind, SessionLifecycle, SessionOriginKind, type AgentCustomization, type AgentInfo, type AutomationState, type ChangesSummary, type ChatOrigin, type Customization, type RootState, type SessionActiveClient, type SessionConfigState, type SessionState, type ToolDefinition } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
+import { AutomationRunOriginKind, AutomationRunStatus, ChatInteractivity as ProtocolChatInteractivity, ChatOriginKind as ProtocolChatOriginKind, CustomizationEnablementKind, CustomizationLoadStatus, CustomizationType, McpAuthRequiredReason, McpServerStatus, MessageKind, SessionInputRequestKind, SessionLifecycle, SessionOriginKind, ToolCallContributorKind, type AgentCustomization, type AgentInfo, type AutomationState, type ChangesSummary, type ChatOrigin, type Customization, type RootState, type SessionActiveClient, type SessionConfigState, type SessionState, type ToolDefinition } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
 import { AHP_CHAT_SCHEME, AUTOMATION_CATALOG_URI, buildChatUri, buildDefaultChatUri, buildSubagentChatUri, ChangesetStatus, isAhpAutomationCatalogChannel, ResponsePartKind, SessionSourceControlOutcome, SessionStatus as ProtocolSessionStatus, StateComponents, ToolCallConfirmationReason, ToolCallStatus, ToolResultContentType, TurnState, withMostRecentRelatedSessionPullRequest, withSessionCreationReference, withSessionExternal, withSessionEhcliAdoptable, withSessionGitHubState, withSessionGitState, readSessionMultiRootMetadata, withSessionMultiRootMetadata, withSessionScratchFolders, withSessionSourceControlState, withSessionWorkspaceless, withWorkingDirectoryKey, withWorkingDirectoryScopeId, type ChangesetState, type ChatState, type ChatSummary, type ComponentToState, withFolderScopeGitState } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import { SessionArtifactType, withSessionArtifacts } from '../../../../../../platform/agentHost/common/sessionArtifacts.js';
 import { ActionType, NotificationType, type ActionEnvelope, type IRootConfigChangedAction, type ChatAction, type SessionAction, type TerminalAction, type INotification, type ClientAnnotationsAction, type SessionSummaryChangedParams } from '../../../../../../platform/agentHost/common/state/sessionActions.js';
@@ -89,7 +89,7 @@ import { ILanguageModelsService, type ILanguageModelChatMetadata } from '../../.
 import type { IChatModel, IChatModelInputState, IInputModel } from '../../../../../../workbench/contrib/chat/common/model/chatModel.js';
 import { ISessionChangeEvent, ISessionsProvider, type INestedChatWorkspace, NestedChatWorkspaceError, type ISessionsProviderCreateSessionOptions } from '../../../../../../workbench/contrib/sessions/common/sessionsProvider.js';
 import { CanvasOpenFailedError } from '../../../../../../workbench/contrib/canvases/common/agentHostCanvasConsent.js';
-import { BRANCH_CHANGES_CHANGESET_ID, ChatInteractivity, ChatModelSource, ChatOriginKind, getChatCapabilities, getGitHubPullRequestRefs, IChat, ISession, ISessionCanvas, ISessionCanvasDefinition, ISessionWorkspace, SESSION_CHANGES_CHANGESET_ID, SessionStatus, TURN_CHANGES_CHANGESET_ID, toSessionId, UNCOMMITTED_CHANGES_CHANGESET_ID, type ISessionAgentRef } from '../../../../../../workbench/services/sessions/common/session.js';
+import { BRANCH_CHANGES_CHANGESET_ID, ChatInteractivity, ChatModelSource, ChatOriginKind, getChatCapabilities, getGitHubPullRequestRefs, IChat, ISession, ISessionCanvas, ISessionCanvasDefinition, ISessionPendingInput, ISessionWorkspace, SESSION_CHANGES_CHANGESET_ID, SessionStatus, TURN_CHANGES_CHANGESET_ID, toSessionId, UNCOMMITTED_CHANGES_CHANGESET_ID, type ISessionAgentRef } from '../../../../../../workbench/services/sessions/common/session.js';
 import { readSessionChangesStats } from '../../../../../../workbench/services/sessions/common/sessionChangesStatsCache.js';
 import { getSessionGitHubReferences } from '../../../../../../workbench/contrib/sessions/common/github/sessionGitHubReferences.js';
 import { ISessionsManagementService, WorkspaceNotTrustedError } from '../../../../../../workbench/contrib/sessions/common/sessionsManagement.js';
@@ -13609,6 +13609,74 @@ suite('LocalAgentHostSessionsProvider', () => {
 				listed: [SessionStatus.Completed, SessionStatus.InProgress],
 				updated: [SessionStatus.NeedsInput, SessionStatus.Completed],
 				sessionSubscriptions: 0,
+			});
+		});
+
+		test('catalog notifications track mirrored prompts only while observed and tolerate hosts without generations', () => {
+			const rawId = 'notification-input';
+			const defaultChat = 'ahp-chat:/opaque-primary';
+			const peerChat = 'ahp-chat:/opaque-peer';
+			const sessionUri = AgentSession.uri('copilotcli', rawId).toString();
+			const provider = createProvider(disposables, agentHost);
+			const session = setupMultiChatSession(provider, rawId);
+			agentHost.setSessionState(rawId, 'copilotcli', {
+				...makeState([makeChatSummary(defaultChat, 'Main'), makeChatSummary(peerChat, 'Peer')], { defaultChat }),
+				inputNeeded: [
+					{ kind: SessionInputRequestKind.ChatInput, id: 'queue-a', chat: peerChat, request: { id: 'peer-question' } },
+					{ kind: SessionInputRequestKind.ChatInput, id: 'queue-b', chat: defaultChat, request: { id: 'main-plan' } },
+				],
+			});
+			const active = () => (agentHost.sessionSubscribeCounts.get(sessionUri) ?? 0) - (agentHost.sessionUnsubscribeCounts.get(sessionUri) ?? 0);
+			const before = active();
+			const observations = disposables.add(new DisposableStore());
+			const inputs: ISessionPendingInput[][] = [];
+			for (const chat of session.chats.get()) {
+				const input = session.observePendingInput!(chat.resource);
+				const events: ISessionPendingInput[] = [];
+				inputs.push(events);
+				observations.add(autorun(reader => {
+					const value = input.read(reader);
+					if (value && !(value instanceof Error)) {
+						events.push(value);
+					}
+				}));
+			}
+			const approval = (generation?: number) => {
+				agentHost.setSessionState(rawId, 'copilotcli', {
+					...makeState([makeChatSummary(defaultChat, 'Main'), makeChatSummary(peerChat, 'Peer')], { defaultChat }),
+					inputNeeded: [{
+						kind: SessionInputRequestKind.ToolConfirmation, id: 'opaque', chat: defaultChat, turnId: 'turn',
+						toolCall: { status: ToolCallStatus.PendingConfirmation, toolName: 'shell', toolCallId: 'call', displayName: 'Shell', invocationMessage: 'Run', _meta: { 'vscode.confirmationGeneration': generation } },
+					}],
+				});
+			};
+			approval();
+			approval();
+			approval(12);
+			for (const generation of [13, 14]) {
+				agentHost.setSessionState(rawId, 'copilotcli', {
+					...makeState([makeChatSummary(defaultChat, 'Main'), makeChatSummary(peerChat, 'Peer')], { defaultChat }),
+					inputNeeded: [{
+						kind: SessionInputRequestKind.ToolAuthentication, id: 'auth', chat: defaultChat, turnId: 'turn',
+						toolCall: {
+							status: ToolCallStatus.AuthRequired, toolName: 'search', toolCallId: 'call', displayName: 'Search', invocationMessage: 'Search',
+							confirmed: ToolCallConfirmationReason.NotNeeded, contributor: { kind: ToolCallContributorKind.MCP, customizationId: 'mcp' },
+							auth: { reason: McpAuthRequiredReason.Required, resource: { resource: 'https://mcp.example.com', authorization_servers: [] } },
+							_meta: { 'vscode.confirmationGeneration': generation },
+						},
+					}],
+				});
+			}
+			agentHost.setSessionState(rawId, 'copilotcli', {
+				...makeState([makeChatSummary(defaultChat, 'Main'), makeChatSummary(peerChat, 'Peer')], { defaultChat }),
+				inputNeeded: [JSON.parse('{"kind":"futurePrompt","id":"unknown","chat":"ahp-chat:/opaque-primary"}')],
+			});
+			observations.dispose();
+			const [plan, first, reask, ...remaining] = inputs[0];
+			const unknown = remaining.pop();
+			const shared = new Set(remaining.map(entry => entry.eventId).filter(Boolean));
+			assert.deepStrictEqual({ plan, first: first.eventId, reask: reask.eventId, unknown, shared: shared.size, peer: inputs[1], additionalSubscriptions: active() - before }, {
+				plan: { id: 'queue-b' }, first: undefined, reask: undefined, unknown: { id: 'unknown' }, shared: 3, peer: [{ id: 'queue-a' }], additionalSubscriptions: 0,
 			});
 		});
 

@@ -2748,6 +2748,7 @@ suite('AgentHostChatContribution', () => {
 			const { startRequest, fire, peer, echo } = await openWireSession();
 			const { turnId, progress, finish } = await startRequest();
 			const terminal = { toolKind: 'terminal' };
+			const reask = { ...terminal, 'vscode.confirmationGeneration': 12 };
 			const observed = [];
 			for (const [toolCallId, workingDirectory, approved] of [['web', '/work/web', true], ['api', '/work/api', false]] as const) {
 				// The same relative command, started and then asked for approval as Codex does.
@@ -2755,19 +2756,20 @@ suite('AgentHostChatContribution', () => {
 				fire(chatToolCallReady(turnId, toolCallId, './test.sh', { toolInput: './test.sh', confirmed: ToolCallConfirmationReason.NotNeeded, _meta: terminal }));
 				fire(chatToolCallReady(turnId, toolCallId, './test.sh', {
 					toolInput: './test.sh', confirmationTitle: 'Run the tests',
-					_meta: { ...terminal, 'vscode.terminalWorkingDirectory': workingDirectory },
+					_meta: { ...reask, 'vscode.terminalWorkingDirectory': workingDirectory },
 				}));
 				const invocation = progress.find((part): part is IChatToolInvocation => part.kind === 'toolInvocation' && part.toolCallId === toolCallId);
 				assert.ok(invocation);
 				const data = invocation.toolSpecificData;
-				const state = invocation.state.get().type;
+				const state = invocation.state.get();
 				const confirmation = peer.nextDispatch(ActionType.ChatToolCallConfirmed);
 				IChatToolInvocation.confirmWith(invocation, approved ? { type: ToolConfirmKind.UserAction } : { type: ToolConfirmKind.Denied, source: 'user' });
 				const sent = await confirmation;
 				echo(sent);
 				fire(chatToolCallComplete(turnId, toolCallId, { success: approved, pastTenseMessage: 'Ran ./test.sh', content: [] }));
 				observed.push({
-					state,
+					state: state.type,
+					generation: state.type === IChatToolInvocation.StateKind.WaitingForConfirmation ? state.confirmationGeneration : undefined,
 					executionTarget: data?.kind === 'terminal' && hasKey(data, { commandLine: true }) ? data.executionTarget : undefined,
 					sent: sent.action,
 				});
@@ -2776,18 +2778,20 @@ suite('AgentHostChatContribution', () => {
 			assert.deepStrictEqual(observed, [
 				{
 					state: IChatToolInvocation.StateKind.WaitingForConfirmation,
+					generation: 12,
 					executionTarget: { workingDirectory: '/work/web' },
 					sent: {
 						type: ActionType.ChatToolCallConfirmed, turnId, toolCallId: 'web', approved: true, confirmed: ToolCallConfirmationReason.UserAction,
-						_meta: { ...terminal, 'vscode.terminalWorkingDirectory': '/work/web', 'agentHost.permissionDecisionSource': 'human_response' },
+						_meta: { ...reask, 'vscode.terminalWorkingDirectory': '/work/web', 'agentHost.permissionDecisionSource': 'human_response' },
 					},
 				},
 				{
 					state: IChatToolInvocation.StateKind.WaitingForConfirmation,
+					generation: 12,
 					executionTarget: { workingDirectory: '/work/api' },
 					sent: {
 						type: ActionType.ChatToolCallConfirmed, turnId, toolCallId: 'api', approved: false, reason: ToolCallCancellationReason.Denied,
-						_meta: { ...terminal, 'vscode.terminalWorkingDirectory': '/work/api', 'agentHost.permissionDecisionSource': 'human_response' },
+						_meta: { ...reask, 'vscode.terminalWorkingDirectory': '/work/api', 'agentHost.permissionDecisionSource': 'human_response' },
 					},
 				},
 			]);
@@ -14394,7 +14398,7 @@ suite('AgentHostChatContribution', () => {
 			const languageModels = new Map<string, ILanguageModelChatMetadata>([
 				['agent-host-copilot:opus-4.7', upcastPartial<ILanguageModelChatMetadata>({ name: 'Opus 4.7', pricing: '15x' })],
 			]);
-			const { sessionHandler, agentHostService, chatAgentService, instantiationService } = createContribution(disposables, { languageModels });
+			const { sessionHandler, agentHostService, chatAgentService, chatService, instantiationService } = createContribution(disposables, { languageModels });
 			const timings: { invocationKind: string; hasResponseText: boolean; outcome: string }[] = [];
 			instantiationService.get(ILogService).info = message => {
 				if (message?.startsWith('[AgentHostFirstResponse] ')) {
@@ -14412,6 +14416,12 @@ suite('AgentHostChatContribution', () => {
 			});
 			const sessionResource = URI.from({ scheme: 'agent-host-copilot', path: '/retry-turn' });
 			const { turnPromise, session, turnId, fire } = await startTurn(sessionHandler, agentHostService, chatAgentService, disposables, { sessionResource });
+			const start = Date.parse((agentHostService.turnActions[0].action as ITurnStartedAction).startedAt);
+			const response = upcastPartial<IChatResponseModel>({});
+			const lastRequest = upcastPartial<IChatRequestModel>({ id: turnId, response });
+			chatService.setSession(sessionResource, upcastPartial<IChatModel>({
+				sessionResource, lastRequest, getRequests: () => [lastRequest], onDidChangePendingRequests: Event.None, getPendingRequests: () => [],
+			}));
 			fire({
 				type: ActionType.ChatResponsePart,
 				turnId,
@@ -14442,6 +14452,7 @@ suite('AgentHostChatContribution', () => {
 				part: { kind: ResponsePartKind.Error, error: { errorType: 'requestFailed', message: 'failed' }, resumable: true },
 			});
 			const failedResult = await turnPromise;
+			const failedEvent = response.completionEventId;
 			const retryButton = failedResult.errorDetails?.confirmationButtons?.at(-1);
 			assert.deepStrictEqual(retryButton, {
 				data: { agentHostResumeTurn: true },
@@ -14512,6 +14523,7 @@ suite('AgentHostChatContribution', () => {
 			});
 
 			const retryResult = await retryPromise;
+			assert.deepStrictEqual([failedEvent, response.completionEventId], [`revision:${start + 100}`, `revision:${start + 200}`]);
 			assert.deepStrictEqual(timings.map(timing => ({
 				kind: timing.invocationKind, text: timing.hasResponseText, outcome: timing.outcome,
 			})), [
@@ -29478,6 +29490,7 @@ suite('AgentHostChatContribution', () => {
 			const running = listeners - baseline;
 			fire({
 				type: ActionType.ChatToolCallAuthRequired, turnId, toolCallId: 'search',
+				_meta: { 'vscode.confirmationGeneration': 17 },
 				auth: { reason: McpAuthRequiredReason.Required, resource: { resource: 'https://mcp.example.com', resource_name: 'Example MCP', authorization_servers: [] } },
 			});
 			await timeout(10);
@@ -29495,11 +29508,13 @@ suite('AgentHostChatContribution', () => {
 				running,
 				waiting,
 				serverName: state?.type === IChatToolInvocation.StateKind.WaitingForAuthentication ? state.server.name : undefined,
+				generation: state?.type === IChatToolInvocation.StateKind.WaitingForAuthentication ? state.confirmationGeneration : undefined,
 				resolved,
 			}, {
 				running: 0,
 				waiting: 1,
 				serverName: 'Example (Connector)',
+				generation: 17,
 				resolved: 0,
 			});
 		}));

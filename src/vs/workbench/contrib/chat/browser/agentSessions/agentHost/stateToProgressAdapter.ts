@@ -3499,7 +3499,7 @@ export function toolCallStateToInvocation(tc: ToolCallState, subAgentInvocationI
 		invocation.presentation = ToolInvocationPresentation.Hidden;
 	}
 	if (tc.status === ToolCallStatus.AuthRequired) {
-		invocation.setAuthenticationRequired(toolCallAuthenticationServer(tc, mcpServerAuthority, sessionResource, mcpServerName));
+		invocation.setAuthenticationRequired(toolCallAuthenticationServer(tc, mcpServerAuthority, sessionResource, mcpServerName), undefined, readToolCallMeta(tc)['vscode.confirmationGeneration']);
 	}
 	applyToolCallProgress(invocation, tc);
 
@@ -3552,6 +3552,7 @@ export function toolCallConfirmationMessages(tc: ToolCallPendingConfirmationStat
 	const meta = readToolCallMeta(tc);
 	const assistedApprovalNotice = meta['vscode.assistedApprovalNotice'];
 	return {
+		...(meta['vscode.confirmationGeneration'] && { confirmationGeneration: meta['vscode.confirmationGeneration'] }),
 		title: isViewUnreviewedCommentsTool(tc.toolName)
 			? localize('agentFeedback.reviewTitle', "Reveal unreviewed comments?")
 			: stringOrMarkdownToString(presentation.confirmationTitle ?? tc.confirmationTitle, connectionAuthority) ?? tc.displayName,

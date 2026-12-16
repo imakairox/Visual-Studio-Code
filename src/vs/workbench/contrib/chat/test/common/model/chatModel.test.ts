@@ -3085,6 +3085,7 @@ suite('ChatResponseModel', () => {
 		model.setResponse(request, { errorDetails: { message: 'failed' } });
 		response.complete();
 		const firstElapsedMs = response.elapsedMs;
+		const firstCompletion = response.completionEventId ?? request.id;
 
 		clock.tick(5000);
 		response.reopen();
@@ -3094,10 +3095,29 @@ suite('ChatResponseModel', () => {
 		assert.deepStrictEqual({
 			firstElapsedMs,
 			finalElapsedMs: response.elapsedMs,
+			newCompletion: (response.completionEventId ?? request.id) !== firstCompletion,
 		}, {
 			firstElapsedMs: 1000,
 			finalElapsedMs: 3000,
+			newCompletion: true,
 		});
+	});
+
+	test('reopen after restoration does not reuse a previous retry completion', () => {
+		const options = { initialLocation: ChatAgentLocation.Chat, canUseTools: true };
+		const model = testDisposables.add(instantiationService.createInstance(ChatModel, undefined, options));
+		const response = model.addRequest({ text: 'retry', parts: [] }, { variables: [] }, 0).response!;
+		response.complete();
+		response.reopen();
+		response.complete();
+		const log = new ChatSessionOperationLog();
+		for (const value of [model.toJSON(), log.read(log.createInitial(model))]) {
+			const restored = testDisposables.add(instantiationService.createInstance(ChatModel, { value, serializer: undefined! }, options)).lastRequest!.response!;
+			const previous = restored.completionEventId;
+			restored.reopen();
+			restored.complete();
+			assert.deepStrictEqual([previous === response.completionEventId, restored.completionEventId !== response.completionEventId], [true, true]);
+		}
 	});
 
 	test('MCP tool authentication marks the response as needing input', () => {

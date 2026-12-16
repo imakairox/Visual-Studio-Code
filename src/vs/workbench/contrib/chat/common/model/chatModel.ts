@@ -333,6 +333,9 @@ export interface IChatResponseModel {
 	readonly completedAt?: number;
 	/** Known completion timestamp for display. Undefined for legacy responses whose completion time was synthesized during restore. */
 	readonly completionTimestamp?: number;
+	/** Shared provider revision or retry generation when the request ID alone cannot identify this completion. */
+	completionEventId?: string;
+	readonly reopenCount?: number;
 	/** The state of this response */
 	readonly state: ResponseModelState;
 	/** @internal */
@@ -347,6 +350,7 @@ export interface IChatResponseModel {
 	readonly isComplete: boolean;
 	readonly isCanceled: boolean;
 	readonly isPendingConfirmation: IObservable<{ startedWaitingAt: number; detail?: string } | undefined>;
+	readonly pendingConfirmations: IObservable<readonly ChatResponseConfirmationPart[]>;
 	/** Tool invocations awaiting user input in the visible response, in response order. */
 	readonly pendingToolInvocations: IObservable<readonly IChatToolInvocation[]>;
 	readonly isInProgress: IObservable<boolean>;
@@ -936,7 +940,7 @@ class ResponseView extends AbstractResponse {
 	}
 }
 
-type ChatResponseConfirmationPart = IChatToolInvocation | IChatConfirmation | IChatQuestionCarousel | IChatPlanReview | IChatElicitationRequest;
+export type ChatResponseConfirmationPart = IChatToolInvocation | IChatConfirmation | IChatQuestionCarousel | IChatPlanReview | IChatElicitationRequest;
 
 /**
  * Whether a part is drawn in place of the text of its response, which its content is. A model router's
@@ -1407,6 +1411,7 @@ export interface IChatResponseModelParameters {
 	restoredId?: string;
 	modelState?: ResponseModelStateT;
 	completionTimestamp?: number | null;
+	reopenCount?: number;
 	timeSpentWaiting?: number;
 	elapsedMs?: number;
 	/**
@@ -1455,6 +1460,14 @@ export class ChatResponseModel extends Disposable implements IChatResponseModel 
 	private readonly _shouldBeBlocked = observableValue<boolean>(this, false);
 	private readonly _timestamp: number;
 	private _completionTimestamp: number | undefined;
+	public reopenCount?: number;
+	private _completionEventId?: string;
+	public get completionEventId(): string | undefined {
+		return this._completionEventId ?? (this.reopenCount ? JSON.stringify([this.requestId, this.reopenCount]) : undefined);
+	}
+	public set completionEventId(id: string | undefined) {
+		this._completionEventId = id;
+	}
 	private _timeSpentWaitingAccumulator: number;
 	private _elapsedMs: number | undefined;
 	private readonly _timingChanged = observableSignal(this);
@@ -1627,6 +1640,7 @@ export class ChatResponseModel extends Disposable implements IChatResponseModel 
 
 
 	readonly isPendingConfirmation: IObservable<{ startedWaitingAt: number; detail?: string } | undefined>;
+	readonly pendingConfirmations: IObservable<readonly ChatResponseConfirmationPart[]>;
 
 	readonly pendingToolInvocations: IObservable<readonly IChatToolInvocation[]>;
 
@@ -1666,6 +1680,7 @@ export class ChatResponseModel extends Disposable implements IChatResponseModel 
 		this._agent = params.agent;
 		this._slashCommand = params.slashCommand;
 		this.requestId = params.requestId;
+		this.reopenCount = params.reopenCount;
 		this._timestamp = params.timestamp || Date.now();
 		if (params.modelState) {
 			this._modelState.set(params.modelState, undefined);
@@ -1689,14 +1704,14 @@ export class ChatResponseModel extends Disposable implements IChatResponseModel 
 
 		const signal = observableSignalFromEvent(this, this.onDidChange);
 
-		const pendingConfirmations = derivedOpts({ owner: this, equalsFn: arraysEqual<ChatResponseConfirmationPart> }, reader => {
+		this.pendingConfirmations = derivedOpts({ owner: this, equalsFn: arraysEqual<ChatResponseConfirmationPart> }, reader => {
 			signal.read(reader);
 			return this._response.getPendingConfirmations(reader);
 		});
 		const visibleParts = new WeakMap<IResponse, ReadonlySet<IChatProgressResponseContent>>();
 		this.pendingToolInvocations = derivedOpts({ owner: this, equalsFn: arraysEqual<IChatToolInvocation> }, reader => {
 			signal.read(reader);
-			const pending = pendingConfirmations.read(reader);
+			const pending = this.pendingConfirmations.read(reader);
 			const response = this.response;
 			let includedParts: ReadonlySet<IChatProgressResponseContent> | undefined;
 			if (response !== this._response && pending.length) {
@@ -1710,7 +1725,7 @@ export class ChatResponseModel extends Disposable implements IChatResponseModel 
 		});
 
 		const _pendingInfo = signal.map((_value, r): string | undefined => {
-			const part = pendingConfirmations.read(r).at(0);
+			const part = this.pendingConfirmations.read(r).at(0);
 			switch (part?.kind) {
 				case 'toolInvocation': {
 					const state = part.state.read(r);
@@ -1980,6 +1995,8 @@ export class ChatResponseModel extends Disposable implements IChatResponseModel 
 			this._timingChanged.trigger(undefined);
 		}
 		this._completionTimestamp = undefined;
+		this.completionEventId = undefined;
+		this.reopenCount = (this.reopenCount ?? 0) + 1;
 		this._elapsedMs = undefined;
 		this._modelState.set({ value: ResponseModelState.Pending }, undefined);
 		this._onDidChange.fire(defaultChatResponseModelChangeReason);
@@ -2084,11 +2101,13 @@ export class ChatResponseModel extends Disposable implements IChatResponseModel 
 	}
 
 	toJSON(): Omit<ISerializableChatResponseData, 'timestamp'> {
+		type OptionalResponseFields = 'reopenCount' | 'latestModelCall' | 'contextUsage';
 		const modelState = this._modelState.get();
 		const pendingConfirmation = this.isPendingConfirmation.get();
 
 		return {
 			responseId: this.id,
+			...(this.reopenCount !== undefined ? { reopenCount: this.reopenCount } : {}),
 			result: this.result,
 			responseMarkdownInfo: this.codeBlockInfos?.map<ISerializableMarkdownInfo>(info => ({ suggestionId: info.suggestionId })),
 			followups: this.followups,
@@ -2112,7 +2131,7 @@ export class ChatResponseModel extends Disposable implements IChatResponseModel 
 			sessionCopilotCredits: this.usage?.sessionCopilotCredits,
 			sessionCopilotCreditsStatus: this.usage?.sessionCopilotCreditsStatus,
 			elapsedMs: this.elapsedMs ?? (this.completionTimestamp ? Math.max(0, this.completionTimestamp - this.confirmationAdjustedTimestamp.get()) : undefined),
-		} satisfies WithDefinedProps<Omit<ISerializableChatResponseData, 'timestamp' | 'latestModelCall' | 'contextUsage'>> & Pick<ISerializableChatResponseData, 'latestModelCall' | 'contextUsage'>;
+		} satisfies WithDefinedProps<Omit<ISerializableChatResponseData, 'timestamp' | OptionalResponseFields>> & Pick<ISerializableChatResponseData, OptionalResponseFields>;
 	}
 }
 
@@ -2218,6 +2237,7 @@ export type ISerializableChatAgentData = UriDto<IChatAgentData>;
 
 interface ISerializableChatResponseData {
 	responseId?: string;
+	reopenCount?: number;
 	result?: IChatAgentResult; // Optional for backcompat
 	responseMarkdownInfo?: ISerializableMarkdownInfo[];
 	followups?: ReadonlyArray<IChatFollowup>;
@@ -3518,6 +3538,7 @@ export class ChatModel extends Disposable implements IChatModel {
 				result,
 				followups: raw.followups,
 				restoredId: raw.responseId,
+				reopenCount: raw.reopenCount,
 				timeSpentWaiting: raw.timeSpentWaiting,
 				elapsedMs: raw.elapsedMs,
 				shouldBeBlocked: request.shouldBeBlocked.get(),

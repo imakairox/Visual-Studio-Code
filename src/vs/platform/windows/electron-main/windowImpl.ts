@@ -9,6 +9,7 @@ import { CancellationToken } from '../../../base/common/cancellation.js';
 import { toErrorMessage } from '../../../base/common/errorMessage.js';
 import { Emitter, Event } from '../../../base/common/event.js';
 import { Disposable, DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../base/common/lifecycle.js';
+import { LRUCache } from '../../../base/common/map.js';
 import { FileAccess, Schemas } from '../../../base/common/network.js';
 import { join } from '../../../base/common/path.js';
 import { getMarks, mark } from '../../../base/common/performance.js';
@@ -48,7 +49,7 @@ import { ILoggerMainService } from '../../log/electron-main/loggerService.js';
 import { IInstantiationService } from '../../instantiation/common/instantiation.js';
 import { VSBuffer } from '../../../base/common/buffer.js';
 import { errorHandler } from '../../../base/common/errors.js';
-import { FocusMode, IApplicationBadge } from '../../native/common/native.js';
+import { FocusMode, IApplicationBadge, IWindowFocusOptions } from '../../native/common/native.js';
 import { Color } from '../../../base/common/color.js';
 
 export interface IWindowCreationOptions {
@@ -450,7 +451,7 @@ export abstract class BaseWindow extends Disposable implements IBaseWindow {
 		}
 	}
 
-	focus(options?: { mode: FocusMode }): void {
+	focus(options?: IWindowFocusOptions): void {
 		if (isHiddenWindowMode(this.environmentMainService)) {
 			return; // focusing would show the window and activate the application
 		}
@@ -460,9 +461,21 @@ export abstract class BaseWindow extends Disposable implements IBaseWindow {
 				this.doFocusWindow();
 				break;
 
-			case FocusMode.Notify:
-				this.showNotifyFocus();
+			case FocusMode.Notify: {
+				const key = options?.notifyKey;
+				let events = this.notifyFocusKeys.get(key);
+				if (!events) {
+					// An unfocused window can receive many successive completions for the same chat.
+					events = new LRUCache(100);
+					this.notifyFocusKeys.set(key, events);
+				}
+				const eventId = options?.notifyEventId;
+				const timestamp = options?.notifyTimestamp ?? 0;
+				events.set(eventId, eventId === undefined ? Math.max(events.peek(eventId) ?? 0, timestamp) : timestamp);
+				const disposables = this.notifyFocusDisposable.value = new DisposableStore();
+				this.showNotifyFocus(disposables);
 				break;
+			}
 
 			case FocusMode.Force:
 				if (isMacintosh) {
@@ -477,12 +490,10 @@ export abstract class BaseWindow extends Disposable implements IBaseWindow {
 		}
 	}
 
-	private readonly notifyFocusDisposable = this._register(new MutableDisposable());
+	private readonly notifyFocusDisposable = this._register(new MutableDisposable<DisposableStore>());
+	private readonly notifyFocusKeys = new Map<string | undefined, LRUCache<string | undefined, number>>();
 
-	private showNotifyFocus(): void {
-		const disposables = new DisposableStore();
-		this.notifyFocusDisposable.value = disposables;
-
+	protected showNotifyFocus(disposables: DisposableStore): void {
 		// Badge
 		disposables.add(DockBadgeManager.INSTANCE.acquireBadge(this));
 
@@ -500,7 +511,26 @@ export abstract class BaseWindow extends Disposable implements IBaseWindow {
 		}
 	}
 
+	clearWindowAttention(key: string, matches: (id: string | undefined, timestamp: number) => boolean): void {
+		const events = this.notifyFocusKeys.get(key);
+		if (!events) {
+			return;
+		}
+		for (const [id, timestamp] of [...events]) {
+			if (matches(id, timestamp)) {
+				events.delete(id);
+			}
+		}
+		if (!events.size) {
+			this.notifyFocusKeys.delete(key);
+		}
+		if (!this.notifyFocusKeys.size) {
+			this.notifyFocusDisposable.clear();
+		}
+	}
+
 	private clearNotifyFocus(): void {
+		this.notifyFocusKeys.clear();
 		this.notifyFocusDisposable.clear();
 	}
 

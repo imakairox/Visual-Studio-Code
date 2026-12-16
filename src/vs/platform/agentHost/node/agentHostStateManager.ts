@@ -376,6 +376,7 @@ export class AgentHostStateManager extends Disposable {
 	declare readonly _serviceBrand: undefined;
 
 	private _serverSeq = 0;
+	private _confirmationGeneration = 0;
 
 	/** Folders the host allocated as chat scratch folders (a `scratch_folders` row), by URI string. Kept in sync by the service. */
 	private readonly _scratchFolders = new Set<string>();
@@ -3099,10 +3100,21 @@ export class AgentHostStateManager extends Disposable {
 				throw new Error(`[AgentHostStateManager] Chat action dispatched to non-chat channel: ${channel}, type=${action.type}`);
 			}
 
-			const chatAction = action as ChatAction;
 			const chatEntry = this._chatEntries.get(channel);
 			const sessionKey = chatEntry?.session;
 			const chat = chatEntry?.state;
+			// Stamp each prompt before reduction so live observers, late subscribers and the input queue agree.
+			if ((action.type === ActionType.ChatToolCallReady && !action.confirmed) || action.type === ActionType.ChatToolCallAuthRequired) {
+				const { toolCallId } = action;
+				const part = chat?.activeTurn?.responseParts.findLast(part => part.kind === ResponsePartKind.ToolCall && part.toolCall.toolCallId === toolCallId);
+				if (part?.kind === ResponsePartKind.ToolCall) {
+					const call = part.toolCall;
+					const existing = call.status === ToolCallStatus.PendingConfirmation || call.status === ToolCallStatus.AuthRequired
+						? readToolCallMeta(call)['vscode.confirmationGeneration'] : undefined;
+					action = { ...action, _meta: { ...(action._meta ?? call._meta), ...toToolCallMeta({ 'vscode.confirmationGeneration': existing ?? ++this._confirmationGeneration }) } };
+				}
+			}
+			const chatAction = action as ChatAction;
 			let readTransition: { readonly wasRead: boolean; readonly isRead: boolean } | undefined;
 			if (chat && chatEntry && sessionKey !== undefined) {
 				let newChat = chatReducer(chat, chatAction, this._log);

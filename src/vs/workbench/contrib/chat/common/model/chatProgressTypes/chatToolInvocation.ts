@@ -366,6 +366,7 @@ export class ChatToolInvocation implements IChatToolInvocation {
 		this._stopExecutionTimer();
 		this._state.set({
 			type: IChatToolInvocation.StateKind.WaitingForConfirmation,
+			confirmationGeneration: this.confirmationMessages.confirmationGeneration,
 			parameters: this.parameters,
 			confirmationMessages: this.confirmationMessages,
 			confirm: reason => this._confirm(reason),
@@ -460,20 +461,19 @@ export class ChatToolInvocation implements IChatToolInvocation {
 		return this._state.get();
 	}
 
-	public setAuthenticationRequired(server: IChatMcpAuthenticationRequiredServer, cancel: () => void = () => { }): void {
+	public setAuthenticationRequired(server: IChatMcpAuthenticationRequiredServer, cancel: () => void = () => { }, generation?: number): void {
 		const state = this._state.get();
 		if (state.type !== IChatToolInvocation.StateKind.Executing && state.type !== IChatToolInvocation.StateKind.WaitingForAuthentication) {
 			return;
 		}
+		const pending = state.type === IChatToolInvocation.StateKind.WaitingForAuthentication ? state : undefined;
 		this._stopExecutionTimer();
 		this._state.set({
 			type: IChatToolInvocation.StateKind.WaitingForAuthentication,
+			confirmationGeneration: generation ?? pending?.confirmationGeneration,
 			server,
-			// Agent-host status can refresh while the same authentication request
-			// remains pending. Keep the callback that identifies and cancels this
-			// occurrence; replace it only after authentication resolves and the tool
-			// enters a new WaitingForAuthentication state.
-			cancel: state.type === IChatToolInvocation.StateKind.WaitingForAuthentication ? state.cancel : cancel,
+			// A reconnect can replace the challenge without an intervening running state.
+			cancel: pending && (generation === undefined || generation === pending.confirmationGeneration) ? pending.cancel : cancel,
 			confirmed: state.confirmed,
 			parameters: state.parameters,
 			confirmationMessages: state.confirmationMessages,

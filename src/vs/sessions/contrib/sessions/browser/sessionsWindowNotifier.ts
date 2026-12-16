@@ -3,35 +3,97 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { RunOnceScheduler, timeout } from '../../../../base/common/async.js';
+import { getActiveWindow } from '../../../../base/browser/dom.js';
 import { mainWindow } from '../../../../base/browser/window.js';
+import { raceTimeout, RunOnceScheduler, timeout } from '../../../../base/common/async.js';
 import { CancellationTokenSource } from '../../../../base/common/cancellation.js';
+import { isCancellationError } from '../../../../base/common/errors.js';
 import { Disposable, DisposableMap, DisposableResourceMap, DisposableStore, toDisposable } from '../../../../base/common/lifecycle.js';
-import { autorun, autorunDelta, observableSignalFromEvent } from '../../../../base/common/observable.js';
+import { ResourceSet } from '../../../../base/common/map.js';
+import { autorun, autorunPerKeyedItem, derived, derivedObservableWithCache, IObservable, observableFromEvent, registerAutorunSelfDisposable, waitForState } from '../../../../base/common/observable.js';
 import { isEqual } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
 import { localize } from '../../../../nls.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
-import { FocusMode } from '../../../../platform/native/common/native.js';
+import { ILogService } from '../../../../platform/log/common/log.js';
+import { observableConfigValue } from '../../../../platform/observable/common/platformObservableUtils.js';
 import { IWorkbenchContribution } from '../../../../workbench/common/contributions.js';
 import { IChatWidgetService } from '../../../../workbench/contrib/chat/browser/chat.js';
+import { acknowledgeChatSession, showChatSessionToast } from '../../../../workbench/contrib/chat/browser/chatWindowNotifier.js';
 import { IChatService } from '../../../../workbench/contrib/chat/common/chatService/chatService.js';
 import { ChatNotificationKind, getChatNotificationDedupeKey, getChatNotificationResource } from '../../../../workbench/contrib/chat/common/chatNotification.js';
 import { ChatConfiguration, ChatNotificationMode } from '../../../../workbench/contrib/chat/common/constants.js';
 import { IHostService } from '../../../../workbench/services/host/browser/host.js';
 import { ISessionsService } from '../../../../workbench/contrib/sessions/browser/sessionsService.js';
 import { IFocusedSessionHostService } from '../../../../workbench/services/sessions/browser/sessionHost.js';
-import { IChat, ISession, SessionStatus } from '../../../../workbench/services/sessions/common/session.js';
+import { ChatInteractivity, ChatOriginKind, IChat, ISession, ISessionPendingInput, SessionStatus } from '../../../../workbench/services/sessions/common/session.js';
 import { ISessionComparisonService } from '../../../../workbench/contrib/sessions/common/sessionComparison.js';
 import { ISessionsManagementService } from '../../../../workbench/contrib/sessions/common/sessionsManagement.js';
+
+type PendingInputObservable = IObservable<ISessionPendingInput | Error | null | undefined>;
+
+interface INotificationEvent {
+	readonly timestamp: number;
+	readonly since?: number;
+	input?: ISessionPendingInput | null;
+	id?: string;
+	dispatched?: boolean;
+}
+
+function isNewPrompt(event: INotificationEvent, input: ISessionPendingInput): boolean {
+	return event.input !== undefined && (input.id !== event.input?.id || input.eventId !== event.input?.eventId);
+}
+
+export function acknowledgeSessionChat(host: IHostService, chatService: IChatService, session: ISession | undefined, chat: IChat, store: DisposableStore): void {
+	acknowledgeChatSession(host, chat.resource, chatService.chatModels.get());
+	if (!session?.observePendingInput && !session?.getCompletionEventId) {
+		return;
+	}
+	const status = chat.status.get();
+	if (status === SessionStatus.NeedsInput && session.observePendingInput) {
+		const pending = session.observePendingInput(chat.resource);
+		// Keep a cold lookup alive only while this visit and this wait are current.
+		registerAutorunSelfDisposable(store, reader => {
+			if (chat.status.read(reader) !== SessionStatus.NeedsInput) {
+				reader.dispose();
+				return;
+			}
+			const input = pending.read(reader);
+			if (input && !(input instanceof Error)) {
+				if (input.eventId !== undefined) {
+					void host.clearWindowAttention([getChatNotificationDedupeKey(chat.resource, ChatNotificationKind.NeedsInput)], Date.now(), input.eventId);
+				}
+				reader.dispose();
+			}
+		});
+	} else if (session.getCompletionEventId && (status === SessionStatus.Completed || status === SessionStatus.Error)) {
+		const revision = chat.updatedAt.get()?.getTime();
+		if (revision !== undefined && Number.isFinite(revision)) {
+			void host.clearWindowAttention([getChatNotificationDedupeKey(chat.resource, ChatNotificationKind.Idle)], Date.now(), session.getCompletionEventId(revision));
+		}
+	}
+}
 
 export class SessionsWindowNotifier extends Disposable implements IWorkbenchContribution {
 
 	static readonly ID = 'workbench.contrib.sessionsWindowNotifier';
 
 	private readonly _statusListeners = this._register(new DisposableMap<string>());
-	private readonly _chatStatusListeners = this._register(new DisposableMap<ISession, DisposableMap<IChat>>());
 	private readonly _activeNotifications = this._register(new DisposableResourceMap());
+	private readonly _confirmationMode: IObservable<ChatNotificationMode>;
+	private readonly _comparisonSessions = derived(this, reader => {
+		const resources = new ResourceSet();
+		for (const comparison of this._sessionComparisonService.comparisons.read(reader)) {
+			if (comparison.archivedAt === undefined) {
+				for (const participant of comparison.participants) {
+					if (participant.sessionResource && participant.chatResource) {
+						resources.add(participant.sessionResource);
+					}
+				}
+			}
+		}
+		return resources;
+	});
 
 	constructor(
 		@ISessionsManagementService private readonly _sessionsManagementService: ISessionsManagementService,
@@ -42,8 +104,27 @@ export class SessionsWindowNotifier extends Disposable implements IWorkbenchCont
 		@IChatService private readonly _chatService: IChatService,
 		@IChatWidgetService private readonly _chatWidgetService: IChatWidgetService,
 		@ISessionComparisonService private readonly _sessionComparisonService: ISessionComparisonService,
+		@ILogService private readonly _logService: ILogService,
 	) {
 		super();
+
+		this._confirmationMode = observableConfigValue<ChatNotificationMode>(ChatConfiguration.NotifyWindowOnConfirmation, ChatNotificationMode.WindowNotFocused, this._configurationService);
+		const hasFocus = observableFromEvent(this, this._hostService.onDidChangeFocus, () => this._hostService.hasFocus);
+		const activeWindow = observableFromEvent(this, this._hostService.onDidChangeActiveWindow, id => id ?? getActiveWindow().vscodeWindowId);
+		this._register(autorun(reader => {
+			if (!hasFocus.read(reader)) {
+				return;
+			}
+			const host = this._focusedSessionHostService.focusedHost.read(reader);
+			// The focused host can still refer to the previous window while the new one restores.
+			if (host.windowId.read(reader) !== activeWindow.read(reader)) {
+				return;
+			}
+			const chat = host.chat.read(reader);
+			if (chat) {
+				acknowledgeSessionChat(this._hostService, this._chatService, host.session.read(reader), chat, reader.store);
+			}
+		}));
 
 		for (const session of this._sessionsManagementService.getSessions()) {
 			this._trackSession(session);
@@ -56,47 +137,6 @@ export class SessionsWindowNotifier extends Disposable implements IWorkbenchCont
 			}
 			for (const session of event.added) {
 				this._trackSession(session);
-			}
-		}));
-		const sessionsChanged = observableSignalFromEvent(this, this._sessionsManagementService.onDidChangeSessions);
-		this._register(autorun(reader => {
-			sessionsChanged.read(reader);
-			const tracked = new Set<ISession>();
-			for (const comparison of this._sessionComparisonService.comparisons.read(reader)) {
-				if (comparison.archivedAt !== undefined) {
-					continue;
-				}
-				for (const participant of comparison.participants) {
-					if (!participant.sessionResource || !participant.chatResource) {
-						continue;
-					}
-					const session = this._sessionsManagementService.getSession(participant.sessionResource);
-					if (!session || tracked.has(session)) {
-						continue;
-					}
-					tracked.add(session);
-					let listeners = this._chatStatusListeners.get(session);
-					if (!listeners) {
-						this._chatStatusListeners.set(session, listeners = new DisposableMap<IChat>());
-					}
-					// Replacing aggregate notifications must cover ordinary peers as well as comparison participants.
-					const chats = new Set(session.chats.read(reader));
-					for (const chat of chats) {
-						if (!listeners.has(chat)) {
-							listeners.set(chat, this._createStatusListener(session, chat));
-						}
-					}
-					for (const chat of listeners.keys()) {
-						if (!chats.has(chat)) {
-							listeners.deleteAndDispose(chat);
-						}
-					}
-				}
-			}
-			for (const session of this._chatStatusListeners.keys()) {
-				if (!tracked.has(session)) {
-					this._chatStatusListeners.deleteAndDispose(session);
-				}
 			}
 		}));
 	}
@@ -120,35 +160,134 @@ export class SessionsWindowNotifier extends Disposable implements IWorkbenchCont
 	}
 
 	private _trackSession(session: ISession): void {
-		this._statusListeners.set(session.sessionId, this._createStatusListener(session));
+		const targets = derived<readonly (IChat | undefined)[]>(reader => {
+			const chats = session.chats.read(reader).filter(chat => chat.origin?.kind !== ChatOriginKind.Tool && chat.interactivity.read(reader) !== ChatInteractivity.Hidden);
+			// Use the aggregate until individual chats cover the main chat and its peers, or a comparison supplies the targets.
+			const hasPeers = chats.length > 1 && chats.some(chat => isEqual(chat.resource, session.resource));
+			return hasPeers || (chats.length > 0 && this._comparisonSessions.read(reader).has(session.resource)) ? chats : [undefined];
+		});
+		// Read the aggregate alongside membership so a peer arriving already blocked in the same update
+		// can inherit a live transition, but never an initial or restored NeedsInput state.
+		const catalog = derivedObservableWithCache<{ status: SessionStatus; targets: readonly (IChat | undefined)[]; newInput: boolean }>(this, (reader, previous) => {
+			const status = session.status.read(reader);
+			return { status, targets: targets.read(reader), newInput: !!previous && previous.status !== status && status === SessionStatus.NeedsInput };
+		});
+		// The aggregate and the main chat share a resource. Keep its pending completion across hydration.
+		this._statusListeners.set(session.sessionId, autorunPerKeyedItem(catalog.map(value => value.targets), chat => (chat ?? session).resource.toString(), (_key, chat, store) => {
+			this._trackStatus(session, chat, store, () => catalog.get().newInput);
+		}));
 	}
 
-	private _createStatusListener(session: ISession, chat?: IChat): DisposableStore {
-		const store = new DisposableStore();
-		const resource = chat?.resource ?? session.resource;
+	private _trackStatus(session: ISession, chat: IObservable<IChat | undefined>, store: DisposableStore, newInput: () => boolean): void {
+		const resource = (chat.get() ?? session).resource;
 		store.add(toDisposable(() => this._clearNotification(resource)));
-		const completedNotificationScheduler = store.add(new RunOnceScheduler(() => void this._notify(session, SessionStatus.Completed, chat), this._getCompletedNotificationDelay()));
-		store.add(autorunDelta((chat ?? session).status, ({ lastValue, newValue }) => {
-			if (lastValue === undefined || lastValue === newValue
-				|| (!chat && this._hasChatStatusListeners(session))) {
+		let status: SessionStatus | undefined;
+		let wasAggregate = chat.get() === undefined;
+		let interrupted = false;
+		let pendingInput: PendingInputObservable | undefined;
+		let modified: number | undefined;
+		let event: INotificationEvent;
+		const clearInput = () => {
+			if (event.dispatched) {
+				// Older hosts may not supply an ID. Use the local timestamp of the dispatched prompt.
+				void this._hostService.clearWindowAttention([getChatNotificationDedupeKey(resource, ChatNotificationKind.NeedsInput)], event.timestamp, event.id);
+				event.dispatched = false;
+			}
+			this._clearNotification(resource);
+		};
+		const completedNotificationScheduler = store.add(new RunOnceScheduler(() => void this._notify(session, SessionStatus.Completed, chat.get(), event), this._getCompletedNotificationDelay()));
+		store.add(autorun(reader => {
+			const currentChat = chat.read(reader);
+			const target = currentChat ?? session;
+			const next = target.status.read(reader);
+			const connection = next === SessionStatus.Error || next === SessionStatus.NeedsInput ? session.remoteConnectionStatus?.read(reader) : undefined;
+			if (connection?.kind === 'disconnected' || connection?.kind === 'incompatible') {
+				// A transport error interrupts dispatch, but doesn't resolve a pending prompt.
+				if (status === SessionStatus.NeedsInput && !event.dispatched && this._activeNotifications.has(resource)) {
+					interrupted = true;
+					this._clearNotification(resource);
+				}
+				return;
+			}
+			const isAggregate = currentChat === undefined;
+			const changedSource = wasAggregate !== isAggregate;
+			wasAggregate = isAggregate;
+			const observeInput = next === SessionStatus.NeedsInput && this._confirmationMode.read(reader) !== ChatNotificationMode.Off;
+			if (next === SessionStatus.NeedsInput && status === next && !observeInput) {
+				// When disabled mid-prompt, observe only until that particular prompt is resolved.
+				interrupted = false;
+				if (!event.dispatched) {
+					this._clearNotification(resource);
+					event.input = undefined;
+				} else if (pendingInput) {
+					const lookup = pendingInput;
+					registerAutorunSelfDisposable(reader.store, reader => {
+						const pending = lookup.read(reader);
+						if (pending === undefined || pending instanceof Error) {
+							return;
+						}
+						if (pending && !isNewPrompt(event, pending)) {
+							event.input = pending;
+							return;
+						}
+						clearInput();
+						event.input = undefined;
+						reader.dispose();
+					});
+				}
+				return;
+			}
+			if (observeInput) {
+				pendingInput ??= session.observePendingInput?.(resource);
+			}
+			const pending = observeInput ? pendingInput?.read(reader) : undefined;
+			const input = pending && !(pending instanceof Error) ? pending : undefined;
+			const changedInput = status === SessionStatus.NeedsInput && input && isNewPrompt(event, input);
+			if (status === next && !changedInput) {
+				if (event.input === undefined) {
+					event.input = input;
+				} else if (event.input && pending === null) {
+					// The host can reuse a queue entry after removing it, even across a continuous wait.
+					clearInput();
+					event.input = null;
+				}
+				if (interrupted) {
+					interrupted = false;
+					void this._notify(session, next, currentChat, event, pendingInput);
+				}
+				return;
+			}
+			interrupted = false;
+			const previous = status;
+			status = next;
+			if (previous === SessionStatus.NeedsInput) {
+				clearInput();
+			} else {
+				this._clearNotification(resource);
+			}
+			const updated = session.getCompletionEventId && target.updatedAt.read(undefined)?.getTime();
+			const since = previous === SessionStatus.InProgress || previous === SessionStatus.NeedsInput ? event.timestamp : undefined;
+			event = { timestamp: Date.now(), since, input };
+			if (next !== SessionStatus.NeedsInput && updated !== undefined && Number.isFinite(updated) && updated !== modified) {
+				event.id = session.getCompletionEventId?.(updated);
+			}
+			modified = updated;
+			completedNotificationScheduler.cancel();
+			// A peer may have been doing all the work represented by the aggregate.
+			if ((previous === undefined || changedSource) && !(currentChat && next === SessionStatus.NeedsInput && newInput())) {
 				return;
 			}
 
-			this._clearNotification(resource);
-			if (newValue === SessionStatus.Completed) {
+			if (next === SessionStatus.Completed) {
 				completedNotificationScheduler.schedule();
-			} else {
-				completedNotificationScheduler.cancel();
-			}
-			if (newValue === SessionStatus.NeedsInput || newValue === SessionStatus.Error) {
-				void this._notify(session, newValue, chat);
+			} else if (next === SessionStatus.NeedsInput || next === SessionStatus.Error) {
+				void this._notify(session, next, currentChat, event, pendingInput);
 			}
 		}));
-		return store;
 	}
 
-	private async _notify(session: ISession, status: SessionStatus, chat?: IChat): Promise<void> {
-		if ((chat ?? session).status.get() !== status || (!chat && this._hasChatStatusListeners(session))) {
+	private async _notify(session: ISession, status: SessionStatus, chat: IChat | undefined, event: INotificationEvent, pendingInput?: PendingInputObservable): Promise<void> {
+		if ((chat ?? session).status.get() !== status) {
 			return;
 		}
 		const resource = chat?.resource ?? session.resource;
@@ -172,49 +311,51 @@ export class SessionsWindowNotifier extends Disposable implements IWorkbenchCont
 			// so it always yields to a window that does. Without the delay it would win
 			// native deduplication and the toast would open the wrong window.
 			await timeout(this._getBackgroundNotificationDelay());
+			if (status === SessionStatus.NeedsInput && pendingInput && !cts.token.isCancellationRequested) {
+				const lookup = new CancellationTokenSource(cts.token);
+				try {
+					const input = await raceTimeout(waitForState(pendingInput,
+						(value): value is ISessionPendingInput | null => value !== undefined && !(value instanceof Error),
+						value => value instanceof Error ? value : undefined, lookup.token), 5_000);
+					event.id = input?.eventId;
+				} catch (error) {
+					if (isCancellationError(error)) {
+						return;
+					}
+					this._logService.warn('[SessionsWindowNotifier] Could not resolve the pending input ID', error);
+				} finally {
+					lookup.dispose(true);
+				}
+			}
 			const notifyForInactivePane = this._shouldNotifyForInactivePane(session, status, mode, chat);
 			if (cts.token.isCancellationRequested || (chat ?? session).status.get() !== status
-				|| !chat && this._hasChatStatusListeners(session)
+				|| status === SessionStatus.NeedsInput && this._confirmationMode.get() === ChatNotificationMode.Off
 				|| this._isCoveredByChatNotifier(resource, status) && !notifyForInactivePane
 				|| mode !== ChatNotificationMode.Always && this._hostService.hasFocus && !notifyForInactivePane) {
 				return;
 			}
-			if (!this._hostService.hasFocus) {
-				await this._hostService.focus(mainWindow, { mode: FocusMode.Notify });
-			}
-			if (cts.token.isCancellationRequested) {
-				return;
-			}
-
-			const result = await this._hostService.showToast({
-				title: this._sanitizeOSToastText(localize('sessions.notification.title', "Session: {0}", (chat ?? session).title.get())),
-				body: this._sanitizeOSToastText(this._getNotificationBody(chat ?? session, status)),
-				actions: [localize('sessions.notification.openSession', "Open Session")],
-				dedupeKey: getChatNotificationDedupeKey(resource, status === SessionStatus.NeedsInput ? ChatNotificationKind.NeedsInput : ChatNotificationKind.Idle),
-			}, cts.token);
-
-			if (result.clicked || typeof result.actionIndex === 'number') {
-				await this._hostService.focus(mainWindow, { mode: FocusMode.Force });
+			const dedupeKey = getChatNotificationDedupeKey(resource, status === SessionStatus.NeedsInput ? ChatNotificationKind.NeedsInput : ChatNotificationKind.Idle);
+			event.dispatched = true;
+			await showChatSessionToast(this._hostService, mainWindow, this._hostService.hasFocus, {
+				title: (chat ?? session).title.get(),
+				body: this._getNotificationBody(chat ?? session, status),
+				action: localize('sessions.notification.openSession', "Open Session"),
+				dedupeKey,
+				timestamp: event.timestamp,
+				eventId: event.id,
+				since: status === SessionStatus.NeedsInput ? undefined : event.since,
+			}, async () => {
 				if (chat) {
 					await this._sessionsService.openChat(session, chat.resource, { source: 'notification' });
 				} else {
 					await this._sessionsService.openSession(session.resource, { source: 'notification' });
 				}
-			}
+			}, cts.token);
 		} finally {
 			if (!cts.token.isCancellationRequested) {
 				this._clearNotification(resource);
 			}
 		}
-	}
-
-	private _hasChatStatusListeners(session: ISession): boolean {
-		const listeners = this._chatStatusListeners.get(session);
-		if (!listeners) {
-			return false;
-		}
-		const chats = session.chats.get();
-		return chats.length > 0 && chats.every(chat => listeners.has(chat));
 	}
 
 	private _isCoveredByChatNotifier(resource: URI, status: SessionStatus): boolean {
@@ -265,10 +406,6 @@ export class SessionsWindowNotifier extends Disposable implements IWorkbenchCont
 			default:
 				return '';
 		}
-	}
-
-	private _sanitizeOSToastText(text: string): string {
-		return text.replace(/`/g, '\'');
 	}
 
 	private _clearNotification(resource: URI): void {

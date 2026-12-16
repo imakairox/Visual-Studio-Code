@@ -1098,6 +1098,7 @@ export namespace IChatToolInvocation {
 
 	interface IChatToolInvocationWaitingForConfirmationState extends IChatToolInvocationStateBase, IChatToolInvocationPostStreamState {
 		type: StateKind.WaitingForConfirmation;
+		readonly confirmationGeneration?: number;
 		confirm(reason: ConfirmedReason): void;
 	}
 
@@ -1112,6 +1113,7 @@ export namespace IChatToolInvocation {
 
 	export interface IChatToolInvocationWaitingForAuthenticationState extends IChatToolInvocationStateBase, IChatToolInvocationPostConfirmState {
 		type: StateKind.WaitingForAuthentication;
+		readonly confirmationGeneration?: number;
 		readonly server: IChatMcpAuthenticationRequiredServer;
 		cancel(): void;
 	}
