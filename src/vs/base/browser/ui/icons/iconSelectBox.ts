@@ -33,6 +33,8 @@ export interface IIconSelectBoxOptions {
 	readonly iconSize?: number;
 	/** Minimum spacing between icon options, with half that space at the grid edges. Defaults to zero. */
 	readonly iconGap?: number;
+	/** Keeps the gap exact and left-aligns icons instead of distributing spare space across the row. */
+	readonly fixedIconGap?: boolean;
 	/**
 	 * Returns text options, such as an emoji typed in the search, to show before the icons that match `filter`.
 	 * `current` is the identifier passed to {@link IconSelectBox.setCurrent}. Selecting a text option fires
@@ -87,7 +89,7 @@ export class IconSelectBox extends Disposable {
 	protected inputBox: InputBox | undefined;
 	/** The row that holds the search input, so that subclasses can add controls after it. */
 	protected inputContainer: HTMLElement | undefined;
-	private scrollableElement: DomScrollableElement | undefined;
+	protected scrollableElement: DomScrollableElement | undefined;
 	private iconsContainer: HTMLElement | undefined;
 	private readonly iconContainerWidth: number;
 	private readonly iconContainerHeight: number;
@@ -345,7 +347,7 @@ export class IconSelectBox extends Disposable {
 			throw new Error('Insufficient width');
 		}
 
-		const extraSpace = iconsContainerWidth - this.numberOfElementsPerRow * this.iconContainerWidth - (this.numberOfElementsPerRow - 1) * gap;
+		const extraSpace = this.options.fixedIconGap ? 0 : iconsContainerWidth - this.numberOfElementsPerRow * this.iconContainerWidth - (this.numberOfElementsPerRow - 1) * gap;
 		const iconElementMargin = Math.floor(extraSpace / this.numberOfElementsPerRow);
 		for (const { element } of this.renderedIcons) {
 			element.style.marginRight = `${iconElementMargin}px`;

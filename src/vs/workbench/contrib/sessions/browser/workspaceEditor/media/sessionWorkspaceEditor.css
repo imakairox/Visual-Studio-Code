@@ -31,6 +31,12 @@
 	.session-workspace-editor-appearance {
 		padding-top: 0;
 	}
+
+	> .session-workspace-editor-row,
+	> .session-workspace-editor-missing,
+	> .session-workspace-editor-duplicate {
+		margin-inline: var(--vscode-spacing-size160);
+	}
 }
 
 /* A row's label */
@@ -332,6 +338,11 @@
 	position: relative;
 	margin-top: var(--vscode-spacing-size40);
 
+	/* The enclosing form scrolls; keep the table's laid-out rows at their full height, even when empty. */
+	.monaco-table > .monaco-list {
+		flex: none;
+	}
+
 	.monaco-table-th {
 		background-color: var(--vscode-keybindingTable-headerBackground);
 	}
@@ -340,6 +351,7 @@
 	.session-workspace-editor-folders-empty {
 		display: none;
 		position: absolute;
+		bottom: 0;
 		left: 0;
 		right: 0;
 		align-items: center;
@@ -347,9 +359,11 @@
 		color: var(--vscode-descriptionForeground);
 	}
 
-	/* An empty table keeps a row's height (24px) for it */
 	&.empty {
-		padding-bottom: var(--vscode-spacing-size240);
+		/* The placeholder uses the reserved row; the empty list is not a keyboard stop. */
+		.monaco-table > .monaco-list {
+			visibility: hidden;
+		}
 
 		.session-workspace-editor-folders-empty {
 			display: flex;

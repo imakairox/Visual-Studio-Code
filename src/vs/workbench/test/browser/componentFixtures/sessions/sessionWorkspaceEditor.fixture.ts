@@ -57,7 +57,7 @@ const docs = URI.file('/Users/me/work/vscode-docs');
 const remote = URI.from({ scheme: 'vscode-remote', authority: 'ssh-remote+devbox', path: '/home/me/vscode-copilot-chat' });
 const AGENTS: IRecentSessionWorkspace = { uri: URI.file('/Users/me/AgentsWorkspaces/Agents.code-workspace'), name: 'VS Code Agents', folders: [vscode, docs, remote], owned: true, icon: 'rocket', color: 'terminal.ansiGreen' };
 
-type Interaction = 'rest' | 'focusName' | 'focusIcon' | 'openColors' | 'enableAppearanceColors' | 'focusFolderRow' | 'remotePathHover' | 'newReady' | 'clearName' | 'appearance' | 'appearanceMoreColors' | 'appearanceMoreIcons';
+type Interaction = 'rest' | 'focusName' | 'focusIcon' | 'openColors' | 'enableAppearanceColors' | 'focusFolderRow' | 'remotePathHover' | 'newReady' | 'clearName' | 'appearance' | 'appearanceExpanded' | 'appearanceMoreColors' | 'appearanceMoreIcons';
 
 /** The window the modal shows over, and the modal part's compact header and border, which it fits the content with. */
 const WINDOW_WIDTH = 1000;
@@ -75,6 +75,36 @@ export default defineThemedFixtureGroup({ path: 'sessions/workspaceEditor/' }, {
 	NewReady: defineComponentFixture({
 		labels: { kind: 'screenshot' },
 		render: context => renderWorkspaceEditor(context, { kind: 'new' }, 'newReady'),
+	}),
+	NewWorkspaceAppearance: defineComponentFixture({
+		labels: { kind: 'screenshot' },
+		additionalThemes: ['light2026', 'darkHighContrast', 'lightHighContrast'],
+		render: context => renderWorkspaceEditor(context, { kind: 'new' }, 'appearance'),
+	}),
+	NewWorkspaceAppearanceExpanded: defineComponentFixture({
+		labels: { kind: 'screenshot' },
+		additionalThemes: ['light2026', 'darkHighContrast', 'lightHighContrast'],
+		render: context => renderWorkspaceEditor(context, { kind: 'new' }, 'appearanceExpanded'),
+	}),
+	NewWorkspaceAppearanceMoreColors: defineComponentFixture({
+		labels: { kind: 'screenshot' },
+		additionalThemes: ['light2026', 'darkHighContrast', 'lightHighContrast'],
+		render: context => renderWorkspaceEditor(context, { kind: 'new' }, 'appearanceMoreColors'),
+	}),
+	NewWorkspaceAppearanceMoreIcons: defineComponentFixture({
+		labels: { kind: 'screenshot' },
+		additionalThemes: ['light2026', 'darkHighContrast', 'lightHighContrast'],
+		render: context => renderWorkspaceEditor(context, { kind: 'new' }, 'appearanceMoreIcons'),
+	}),
+	NewGroupAppearance: defineComponentFixture({
+		labels: { kind: 'screenshot' },
+		additionalThemes: ['light2026'],
+		render: context => renderWorkspaceEditor(context, { kind: 'newGroup', sessionIds: [] }, 'appearance'),
+	}),
+	NewSubgroupAppearance: defineComponentFixture({
+		labels: { kind: 'screenshot' },
+		additionalThemes: ['light2026'],
+		render: context => renderWorkspaceEditor(context, { kind: 'newGroup', sessionIds: [], parentId: 'release' }, 'appearance'),
 	}),
 	Edit: defineComponentFixture({
 		labels: { kind: 'screenshot' },
@@ -277,6 +307,7 @@ async function renderWorkspaceEditor(context: ComponentFixtureContext, target: S
 			});
 			registration.defineInstance(ISessionGroupsService, new class extends mock<ISessionGroupsService>() {
 				declare readonly _serviceBrand: undefined;
+				override getGroups() { return []; }
 				override renameGroup(): void { }
 				override setGroupIcon(): void { }
 				override setGroupColor(): void { }
@@ -296,14 +327,17 @@ async function renderWorkspaceEditor(context: ComponentFixtureContext, target: S
 			}());
 			registration.defineInstance(IFileDialogService, new class extends mock<IFileDialogService>() {
 				declare readonly _serviceBrand: undefined;
-				override async showOpenDialog(): Promise<URI[] | undefined> { return interaction === 'newReady' ? [vscode, docs] : undefined; }
+				override async showOpenDialog(): Promise<URI[] | undefined> { return [vscode, docs]; }
 			}());
 		},
 	});
-	if (interaction === 'appearance' || interaction === 'appearanceMoreColors' || interaction === 'appearanceMoreIcons') {
+	if (interaction === 'appearance' || interaction === 'appearanceExpanded' || interaction === 'appearanceMoreColors' || interaction === 'appearanceMoreIcons') {
 		await (instantiationService.get(IConfigurationService) as TestConfigurationService).setUserConfiguration(AppearanceCustomizationSettings.ENABLED, true);
 	}
 	const widget = disposableStore.add(instantiationService.createInstance(SessionWorkspaceEditorWidget, editorHost, target));
+	if (interaction === 'appearanceExpanded' || interaction === 'appearanceMoreColors' || interaction === 'appearanceMoreIcons') {
+		editorHost.querySelector<HTMLElement>('.appearance-editor-disclosure')?.click();
+	}
 	if (interaction === 'appearanceMoreColors' || interaction === 'appearanceMoreIcons') {
 		const more = editorHost.querySelectorAll<HTMLElement>('.session-workspace-editor-appearance .appearance-more');
 		const button = more[interaction === 'appearanceMoreColors' ? 0 : 1];
@@ -328,19 +362,23 @@ async function renderWorkspaceEditor(context: ComponentFixtureContext, target: S
 	}
 
 	// As the modal part fits a modal to its content, within the window, centered
-	const contentWidth = widget.contentWidth;
-	editorHost.style.width = `${contentWidth}px`;
-	widget.layout(new DOM.Dimension(contentWidth, WINDOW_HEIGHT));
-	const width = contentWidth + 2 * MODAL_BORDER;
-	const height = Math.min(widget.contentHeight + MODAL_HEADER_HEIGHT + 2 * MODAL_BORDER, WINDOW_HEIGHT);
-	box.style.width = `${width}px`;
-	box.style.height = `${height}px`;
-	box.style.left = `${(WINDOW_WIDTH - width) / 2}px`;
-	box.style.top = `${(WINDOW_HEIGHT - height) / 2}px`;
-	widget.layout(new DOM.Dimension(contentWidth, height - MODAL_HEADER_HEIGHT - 2 * MODAL_BORDER));
 	const caption = DOM.append(container, DOM.$('div'));
 	caption.style.cssText = 'position: absolute; left: 8px; bottom: 4px; font-size: 11px; color: var(--vscode-descriptionForeground);';
-	caption.textContent = `Modal ${width} × ${height} (content ${contentWidth} × ${widget.contentHeight})`;
+	const layout = () => {
+		const contentWidth = widget.contentWidth;
+		editorHost.style.width = `${contentWidth}px`;
+		widget.layout(new DOM.Dimension(contentWidth, WINDOW_HEIGHT));
+		const width = contentWidth + 2 * MODAL_BORDER;
+		const height = Math.min(widget.contentHeight + MODAL_HEADER_HEIGHT + 2 * MODAL_BORDER, WINDOW_HEIGHT);
+		box.style.width = `${width}px`;
+		box.style.height = `${height}px`;
+		box.style.left = `${(WINDOW_WIDTH - width) / 2}px`;
+		box.style.top = `${(WINDOW_HEIGHT - height) / 2}px`;
+		widget.layout(new DOM.Dimension(contentWidth, height - MODAL_HEADER_HEIGHT - 2 * MODAL_BORDER));
+		caption.textContent = `Modal ${width} × ${height} (content ${contentWidth} × ${widget.contentHeight})`;
+	};
+	disposableStore.add(widget.onDidChangeContentHeight(layout));
+	layout();
 
 	if (interaction === 'remotePathHover') {
 		const remoteLabel = Array.from(editorHost.querySelectorAll<HTMLElement>('.session-workspace-editor-path-label')).find(label => label.textContent?.includes('vscode-copilot-chat'));

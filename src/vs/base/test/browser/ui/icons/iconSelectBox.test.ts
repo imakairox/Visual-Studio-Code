@@ -16,6 +16,36 @@ suite('IconSelectBox', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 	const icons = [Codicon.add, Codicon.lightbulb, Codicon.vm, Codicon.repoForked, Codicon.gitPullRequest, Codicon.terminal, Codicon.beaker, Codicon.rocket];
 
+	test('fixed gaps preserve cell alignment and keyboard columns at different widths', () => {
+		const host = append(mainWindow.document.body, $('div'));
+		disposables.add(toDisposable(() => host.remove()));
+		const box = disposables.add(new IconSelectBox({
+			icons: [...icons, Codicon.folder, Codicon.cloud],
+			inputBoxStyles: unthemedInboxStyles,
+			iconSize: 32, iconGap: 4, fixedIconGap: true,
+		}));
+		append(host, box.domNode);
+		const grid = box.domNode.querySelector<HTMLElement>('[role="listbox"]')!;
+		const geometry = (width: number) => {
+			box.layout(new Dimension(width, 260));
+			grid.focus();
+			box.focusFirst();
+			box.focusNextRow();
+			const cells = Array.from(grid.querySelectorAll<HTMLElement>('[role="option"]'));
+			const bounds = cells.map(cell => cell.getBoundingClientRect());
+			return {
+				gap: bounds[1].left - bounds[0].right,
+				inset: bounds[0].left - grid.getBoundingClientRect().left,
+				secondRow: cells.findIndex(cell => cell.offsetTop > cells[0].offsetTop),
+				focused: box.getFocus()[0],
+			};
+		};
+		assert.deepStrictEqual([geometry(354), geometry(364)], [
+			{ gap: 4, inset: 2, secondRow: 9, focused: 9 },
+			{ gap: 4, inset: 2, secondRow: 9, focused: 9 },
+		]);
+	});
+
 	test('optional grouped hovers replace native titles and follow filtered option lifetimes', () => {
 		const registrations: { label: string | undefined; group: string | undefined; disposed: boolean }[] = [];
 		const box = disposables.add(new IconSelectBox({

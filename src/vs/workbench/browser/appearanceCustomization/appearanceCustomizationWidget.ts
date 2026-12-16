@@ -25,7 +25,7 @@ import { IContextKeyService, RawContextKey } from '../../../platform/contextkey/
 import { IHoverService } from '../../../platform/hover/browser/hover.js';
 import { KeybindingsRegistry, KeybindingWeight } from '../../../platform/keybinding/common/keybindingsRegistry.js';
 import { defaultInputBoxStyles } from '../../../platform/theme/browser/defaultStyles.js';
-import { asCssVariable } from '../../../platform/theme/common/colorRegistry.js';
+import { asCssVariable, iconForeground } from '../../../platform/theme/common/colorRegistry.js';
 import { IThemeService } from '../../../platform/theme/common/themeService.js';
 import { getAppearanceIconKind, normalizeHexColor, toSingleEmoji } from '../../common/appearanceCustomization/appearanceValue.js';
 import { getPickableIcons, resolvePickableIcon } from '../../services/userDataProfile/browser/iconPicker.js';
@@ -67,9 +67,10 @@ const iconSize = 32;
 const iconGap = 4;
 
 /** Icons offered as presets in the combined panel; More Icons searches all of them. */
-const presetIcons: readonly ThemeIcon[] = [Codicon.githubAlt, Codicon.lightbulb, Codicon.bell, Codicon.beaker, Codicon.book, Codicon.symbolMethod, Codicon.heart, Codicon.globe];
-/** Height of six rows of the icon grid. */
-const iconGridHeight = (iconSize + iconGap) * 6;
+const presetIcons: readonly ThemeIcon[] = [Codicon.githubAlt, Codicon.lightbulb, Codicon.bell, Codicon.beaker, Codicon.book, Codicon.symbolMethod, Codicon.heart, Codicon.globe, Codicon.rocket, Codicon.star, Codicon.flame, Codicon.tools, Codicon.terminal, Codicon.code, Codicon.briefcase, Codicon.cloud, Codicon.bug];
+const compactIconCount = 8;
+/** Height of four rows of the icon grid. */
+const iconGridHeight = (iconSize + iconGap) * 4;
 /** {@link IconSelectBox.layout} reserves this height for its search field. */
 const iconSearchHeight = 40;
 
@@ -101,6 +102,20 @@ class AppearanceIconSelectBox extends IconSelectBox {
 			throw new Error('Icon search input is not initialized');
 		}
 		return this.inputBox;
+	}
+
+	get searchRow(): HTMLElement {
+		if (!this.inputContainer) {
+			throw new Error('Icon search row is not initialized');
+		}
+		return this.inputContainer;
+	}
+
+	get viewportWidth(): number {
+		if (!this.scrollableElement) {
+			throw new Error('Icon viewport is not initialized');
+		}
+		return this.scrollableElement.getDomNode().clientWidth;
 	}
 
 	override layout(dimension: dom.Dimension): void {
@@ -147,6 +162,16 @@ function describe(element: HTMLElement, description: string | undefined): void {
 	}
 }
 
+function resetAppearanceProperty(model: AppearanceCustomizationModel, property: AppearanceCustomizationProperty): void {
+	if (model.options.resetProperty) {
+		model.options.resetProperty(property);
+		model.sync({
+			icon: property === 'icon' ? undefined : model.icon,
+			color: property === 'color' ? undefined : model.color,
+		});
+	}
+}
+
 /** Where focus goes for the arrow keys a row of presets does not handle itself. */
 interface IAppearancePresetNavigation {
 	/** Up or Down on {@link element}. */
@@ -162,10 +187,10 @@ class AppearancePresetRow extends Disposable {
 	readonly group: HTMLElement;
 	readonly header: HTMLElement;
 	readonly actions: HTMLElement;
+	readonly choices: HTMLElement;
 	private readonly cells: HTMLButtonElement[] = [];
 	private readonly checked = new Map<HTMLButtonElement, () => boolean>();
 	private readonly select = new Map<HTMLButtonElement, (event: globalThis.Event) => void>();
-	private presetsVisible = true;
 
 	constructor(
 		container: HTMLElement,
@@ -180,18 +205,27 @@ class AppearancePresetRow extends Disposable {
 		this.header = dom.append(this.domNode, dom.$('.appearance-row-header'));
 		dom.append(this.header, dom.$('span.appearance-row-label', undefined, label));
 		this.actions = dom.append(this.header, dom.$('.appearance-row-actions'));
-		this.group = dom.append(this.domNode, dom.$('.appearance-preset-group', { role: 'radiogroup', 'aria-label': label }));
+		this.choices = dom.append(this.domNode, dom.$('.appearance-row-choices'));
+		this.group = dom.append(this.choices, dom.$('.appearance-preset-group', { role: 'radiogroup', 'aria-label': label }));
 		this._register(dom.addDisposableListener(this.domNode, dom.EventType.KEY_DOWN, e => this.onKeyDown(e)));
 	}
 
 	get elements(): readonly HTMLButtonElement[] {
-		return this.cells.filter(cell => this.presetsVisible || cell.parentElement !== this.group);
+		return this.cells.filter(cell => !cell.hidden);
 	}
 
-	setPresetsVisible(visible: boolean): void {
-		this.presetsVisible = visible;
-		dom.setVisibility(visible, this.group);
+	setVisibleCount(count: number): void {
+		const active = dom.getActiveElement();
+		const restoreFocus = this.cells.findIndex(cell => cell === active) >= count;
+		for (const [index, cell] of this.cells.entries()) {
+			if (cell.hidden !== (index >= count)) {
+				cell.hidden = index >= count;
+			}
+		}
 		this.update();
+		if (restoreFocus) {
+			this.elements.at(-1)?.focus();
+		}
 	}
 
 	/** Adds a choice that is checked while {@link isChecked} holds and calls {@link run} when chosen. */
@@ -204,7 +238,7 @@ class AppearancePresetRow extends Disposable {
 
 	/** Adds a disclosure button with its own tab stop. */
 	addButton(label: string, hover: string, className: string, run: (e: MouseEvent) => void): HTMLButtonElement {
-		return this.addCell(createChoice(this.domNode, label, className, undefined, this.services, this._store, this.groupId, hover), run, true);
+		return this.addCell(createChoice(this.choices, label, className, undefined, this.services, this._store, this.groupId, hover), run, true);
 	}
 
 	private addCell(cell: HTMLButtonElement, run: (e: MouseEvent) => void, independent = false): HTMLButtonElement {
@@ -304,7 +338,7 @@ class AppearanceColorEditor extends Disposable {
 		container: HTMLElement,
 		private readonly model: AppearanceCustomizationModel,
 		private readonly services: IAppearanceServices,
-		moveVertically: (element: HTMLElement, offset: 1 | -1) => void,
+		focusPresets: () => void,
 	) {
 		super();
 		this.domNode = dom.append(container, dom.$('.appearance-color-editor'));
@@ -349,9 +383,12 @@ class AppearanceColorEditor extends Disposable {
 			if (e.key === 'Enter' || e.key === ' ' || e.key === 'F2') {
 				dom.EventHelper.stop(e, true);
 				this.startEdit();
-			} else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+			} else if (e.key === 'ArrowDown') {
 				dom.EventHelper.stop(e, true);
-				moveVertically(this.header, e.key === 'ArrowDown' ? 1 : -1);
+				this.picker.body.saturationBox.domNode.focus();
+			} else if (e.key === 'ArrowUp') {
+				dom.EventHelper.stop(e, true);
+				focusPresets();
 			}
 		}));
 		this._register(dom.addDisposableListener(this.input, dom.EventType.KEY_DOWN, e => {
@@ -532,6 +569,7 @@ class AppearanceIconSearch extends Disposable {
 			getIconSearchTerms: getCodiconSearchTerms,
 			iconSize,
 			iconGap,
+			fixedIconGap: true,
 			inputBoxStyles: defaultInputBoxStyles,
 			placeholder: emoji ? localize('searchIconsOrEmoji', "Search icons or enter an emoji") : localize('searchIcons', "Search icons"),
 			// The placeholder already says what the search does
@@ -550,7 +588,13 @@ class AppearanceIconSearch extends Disposable {
 		dom.append(this.iconsElement, this.picker.domNode);
 		this._register(services.themeService.onDidProductIconThemeChange(() => this.picker.refresh()));
 		this._register(this.picker.searchBox.onDidChange(value => model.usedIconFilter ||= value.length > 0));
-		this._register(this.picker.onDidSelect(icon => model.apply({ icon: icon.id })));
+		this._register(this.picker.onDidSelect(icon => {
+			if (icon.id === model.options.defaultIcon?.id) {
+				resetAppearanceProperty(model, 'icon');
+			} else {
+				model.apply({ icon: icon.id });
+			}
+		}));
 		this._register(this.picker.onDidSelectText(item => model.apply({ icon: item.text })));
 		this._register(dom.addDisposableListener(this.picker.domNode, dom.EventType.CLICK, e => {
 			if (dom.isHTMLElement(e.target) && e.target.closest('[role="option"]')) {
@@ -634,7 +678,7 @@ class AppearanceIconSearch extends Disposable {
 	}
 
 	update(): void {
-		const icon = this.model.icon;
+		const icon = this.model.icon ?? this.model.options.defaultIcon?.id;
 		this.picker.setCurrent(typeof icon === 'string' ? icon : undefined);
 	}
 
@@ -642,11 +686,11 @@ class AppearanceIconSearch extends Disposable {
 		this.picker.focus();
 	}
 
-	/** Lays out the search and a grid of at most {@link gridHeight}. */
+	/** Lays out the catalog across its host row, accounting for the select box's internal gutters. */
 	layout(gridHeight: number): void {
-		const width = this.iconsElement.clientWidth;
+		const width = this.picker.viewportWidth;
 		if (width) {
-			this.picker.layout(new dom.Dimension(width, gridHeight + iconSearchHeight));
+			this.picker.layout(new dom.Dimension(width + 30, gridHeight + iconSearchHeight));
 		}
 	}
 }
@@ -673,7 +717,7 @@ export class AppearanceCombinedPanel extends Disposable {
 		private readonly services: IAppearanceServices,
 	) {
 		super();
-		this.domNode = dom.append(container, dom.$('.appearance-panel.appearance-combined-panel.embedded', { role: 'group', 'aria-label': localize('appearance', "Appearance") }));
+		this.domNode = dom.append(container, dom.$('.appearance-panel.appearance-combined-panel.embedded', { id: generateUuid(), role: 'group', 'aria-label': localize('appearance', "Appearance") }));
 		this.domNode.dataset.appearanceProperty = 'combined';
 		if (delegate.accessibilityHint) {
 			this.domNode.setAttribute('aria-description', delegate.accessibilityHint);
@@ -681,8 +725,6 @@ export class AppearanceCombinedPanel extends Disposable {
 		this._register(dom.addDisposableListener(this.domNode, dom.EventType.KEY_DOWN, e => handleAccessibilityKeys(e, delegate)));
 		this._register(model.onDidChange(() => this.update()));
 		this._register(services.themeService.onDidColorThemeChange(() => this.update()));
-		const moreHover = localize('more', "More");
-
 		this.colorRow = this._register(new AppearancePresetRow(this.domNode, localize('color', "Color"), 'appearance-swatches', services, this.groupId, {
 			moveVertically: (element, offset) => {
 				if (offset === 1) {
@@ -694,6 +736,9 @@ export class AppearanceCombinedPanel extends Disposable {
 				}
 			},
 		}));
+		if (model.options.defaultIcon) {
+			appendInk(this.colorRow.addRadio(localize('defaultColor', "Default"), 'appearance-swatch', () => model.color === undefined, e => this.resetProperty('color', e)), model.options.defaultColor ?? iconForeground);
+		}
 		for (const color of model.options.palette) {
 			appendInk(this.colorRow.addRadio(color.label, 'appearance-swatch', () => model.color === color.id, e => {
 				if (e.type !== 'focus') {
@@ -711,7 +756,10 @@ export class AppearanceCombinedPanel extends Disposable {
 				}
 			},
 		}));
-		for (const icon of presetIcons) {
+		if (model.options.defaultIcon) {
+			appendIcon(this.iconRow.addRadio(localize('defaultIcon', "Default"), 'appearance-icon-preset', () => model.icon === undefined, e => this.resetProperty('icon', e)), model.options.defaultIcon);
+		}
+		for (const icon of this.shownPresetIcons) {
 			appendIcon(this.iconRow.addRadio(icon.id, 'appearance-icon-preset', () => model.icon === icon.id, e => {
 				if (e.type !== 'focus') {
 					model.interact(e);
@@ -723,31 +771,31 @@ export class AppearanceCombinedPanel extends Disposable {
 			const label = localize('moreColors', "More Colors");
 			this.colorSection = this.createSection('appearance-color-section', label);
 			this.colorRow.domNode.after(this.colorSection);
-			this.colorMore = this.createMore(this.colorRow, 'color', this.colorSection, label, moreHover);
+			this.colorMore = this.createMore(this.colorRow, 'color', this.colorSection, label);
 		}
 		const label = localize('moreIcons', "More Icons");
 		this.iconSection = this.createSection('appearance-icon-section', label);
-		this.iconMore = this.createMore(this.iconRow, 'icon', this.iconSection, label, moreHover);
+		dom.append(this.iconRow.choices, this.iconSection);
+		this.iconMore = this.createMore(this.iconRow, 'icon', this.iconSection, label);
 		this.setExpanded(undefined);
 		this.update();
+		this.layout();
 	}
 
 	private createSection(className: string, label: string): HTMLElement {
 		return dom.append(this.domNode, dom.$(`.appearance-section.${className}`, { id: generateUuid(), role: 'group', 'aria-label': label }));
 	}
 
-	private createMore(row: AppearancePresetRow, property: AppearanceCustomizationProperty, section: HTMLElement, label: string, hover: string): HTMLButtonElement {
-		const more = row.addButton(label, hover, 'appearance-more', e => {
+	private createMore(row: AppearancePresetRow, property: AppearanceCustomizationProperty, section: HTMLElement, label: string): HTMLButtonElement {
+		const more = row.addButton(label, label, 'appearance-more', e => {
 			this.toggle(property);
 			// After a click, typing and the OS emoji picker go to the search; from the keyboard (a click with no click
 			// count), focus stays on the disclosure button
-			if (e.detail > 0 && this.expanded === 'icon') {
+			if (e.detail > 0 && property === 'icon' && this.expanded === 'icon') {
 				this.search?.focus();
 			}
 		});
-		row.actions.appendChild(more);
-		dom.append(more, dom.$('span', undefined, label));
-		appendIcon(more, Codicon.chevronDown);
+		appendIcon(more, Codicon.more);
 		more.setAttribute('aria-controls', section.id);
 		this._register(dom.addDisposableListener(more, dom.EventType.KEY_DOWN, e => {
 			if (hasModifier(e)) {
@@ -766,6 +814,9 @@ export class AppearanceCombinedPanel extends Disposable {
 				} else {
 					this.search?.focus();
 				}
+			} else if (e.key === 'ArrowUp' && property === 'icon') {
+				dom.EventHelper.stop(e, true);
+				this.focusRow('color');
 			} else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
 				dom.EventHelper.stop(e, true);
 				this.focusRow(property);
@@ -776,6 +827,10 @@ export class AppearanceCombinedPanel extends Disposable {
 
 	/** Focuses the preset in {@link row} at {@link index}, or its last one, so Up and Down keep the column. */
 	private focusPreset(row: AppearancePresetRow, index: number): void {
+		if (row === this.iconRow && this.expanded === 'icon') {
+			this.search?.focus();
+			return;
+		}
 		const cell = row.elements[Math.max(0, Math.min(index, row.elements.length - 1))];
 		row.setTabStop(cell);
 		cell?.focus();
@@ -788,31 +843,34 @@ export class AppearanceCombinedPanel extends Disposable {
 	}
 
 	private setExpanded(property: AppearanceCustomizationProperty | undefined): void {
+		const active = dom.getActiveElement();
+		const restoreFocus = active === this.iconMore || property !== 'icon' && !!active && this.iconSection.contains(active);
 		this.expanded = property;
 		if (property === 'color' && this.colorSection && !this.editor) {
-			this.editor = this._register(new AppearanceColorEditor(this.colorSection, this.model, this.services, (_element, offset) => {
-				if (offset === -1) {
-					this.colorRow.focus();
-				} else {
-					this.iconRow.focus();
-				}
-			}));
+			this.editor = this._register(new AppearanceColorEditor(this.colorSection, this.model, this.services, () => this.colorRow.focus()));
 			this.editor.update();
 		} else if (property === 'icon' && !this.search) {
 			this.search = this.createSearch();
 		}
 		this.colorMore?.setAttribute('aria-expanded', `${property === 'color'}`);
 		this.iconMore.setAttribute('aria-expanded', `${property === 'icon'}`);
-		this.iconRow.setPresetsVisible(property !== 'icon');
 		if (this.colorSection) {
 			dom.setVisibility(property === 'color', this.colorSection);
 		}
+		dom.setVisibility(property !== 'icon', this.iconRow.group);
 		dom.setVisibility(property === 'icon', this.iconSection);
+		const moreParent = property === 'icon' && this.search ? this.search.picker.searchRow : this.iconRow.choices;
+		if (this.iconMore.parentElement !== moreParent) {
+			dom.append(moreParent, this.iconMore);
+		}
+		if (restoreFocus) {
+			this.iconMore.focus();
+		}
 	}
 
 	private createSearch(): AppearanceIconSearch {
 		const search = this._register(new AppearanceIconSearch(this.iconSection, this.model, this.delegate, this.services, this.groupId));
-		// The search is the top of its section; Up returns to the icon presets above it, as Up from the grid returns to the search
+		this.iconMore.setAttribute('aria-controls', `${search.picker.domId}_icons`);
 		this._register(dom.addDisposableListener(search.domNode, dom.EventType.KEY_DOWN, e => {
 			if (e.key === 'ArrowUp' && !hasModifier(e) && !e.isComposing && dom.getActiveElement() === search.picker.searchBox.inputElement) {
 				dom.EventHelper.stop(e, true);
@@ -833,6 +891,16 @@ export class AppearanceCombinedPanel extends Disposable {
 		this.search?.update();
 	}
 
+	private resetProperty(property: AppearanceCustomizationProperty, event: globalThis.Event | undefined): void {
+		const reset = this.model.options.resetProperty;
+		if (!reset) {
+			return;
+		}
+		this.model.interact(event);
+		resetAppearanceProperty(this.model, property);
+		this.focusRow(property);
+	}
+
 	setAccessibleViewOpen(open: boolean): void {
 		this.editor?.setAccessibleViewOpen(open);
 	}
@@ -841,7 +909,7 @@ export class AppearanceCombinedPanel extends Disposable {
 		return property === 'color' ? this.colorRow : this.iconRow;
 	}
 
-	/** Focuses the presets of {@link property}, for example when a host's label for the row is clicked. */
+	/** Focuses the visible control of {@link property}, for example when its label is clicked. */
 	focusRow(property: AppearanceCustomizationProperty): void {
 		if (property === 'icon' && this.expanded === 'icon') {
 			this.search?.focus();
@@ -850,9 +918,14 @@ export class AppearanceCombinedPanel extends Disposable {
 		}
 	}
 
+	/** The preset icons after the default one, which takes the first preset's place. */
+	private get shownPresetIcons(): readonly ThemeIcon[] {
+		return this.model.options.defaultIcon ? presetIcons.slice(1) : presetIcons;
+	}
+
 	get preferredWidth(): number {
-		const columns = Math.max(this.model.options.palette.length, presetIcons.length);
-		return columns * iconSize + (columns - 1) * iconGap;
+		const columns = Math.max(this.model.options.palette.length, compactIconCount) + 1;
+		return columns * (iconSize + iconGap);
 	}
 
 	/** While disabled, for example while the host saves, the choices can be neither focused nor used. */
@@ -862,6 +935,10 @@ export class AppearanceCombinedPanel extends Disposable {
 	}
 
 	layout(): void {
+		const width = this.iconRow.group.clientWidth;
+		if (width) {
+			this.iconRow.setVisibleCount(Math.max(1, Math.floor((width + iconGap) / (iconSize + iconGap))));
+		}
 		if (this.expanded === 'color') {
 			this.editor?.layout();
 		} else if (this.expanded === 'icon' && this.search) {

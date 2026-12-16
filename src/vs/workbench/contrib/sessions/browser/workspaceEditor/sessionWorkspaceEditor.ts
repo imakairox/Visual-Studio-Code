@@ -50,7 +50,7 @@ import { IStorageService, StorageScope, StorageTarget } from '../../../../../pla
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
 import { defaultButtonStyles, defaultInputBoxStyles, getListStyles } from '../../../../../platform/theme/browser/defaultStyles.js';
 import { asCssVariable } from '../../../../../platform/theme/common/colorUtils.js';
-import { editorBackground, foreground } from '../../../../../platform/theme/common/colorRegistry.js';
+import { descriptionForeground, editorBackground, foreground } from '../../../../../platform/theme/common/colorRegistry.js';
 import { IThemeService } from '../../../../../platform/theme/common/themeService.js';
 import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { EditorPane } from '../../../../browser/parts/editor/editorPane.js';
@@ -94,7 +94,7 @@ const folderTableStyles = getListStyles({
 });
 
 /** The width that the editor's content prefers, which the modal fits: room for the default folder's description on a line per sentence. */
-export const SESSION_WORKSPACE_EDITOR_WIDTH = 500;
+export const SESSION_WORKSPACE_EDITOR_WIDTH = 480;
 /** The last custom color the user picked, which the custom swatch offers while a workspace has another color. */
 const LAST_CUSTOM_COLOR_STORAGE_KEY = 'sessions.workspaceEditor.lastCustomColor';
 const FOLDER_ROW_HEIGHT = 24;
@@ -324,7 +324,7 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 	private readonly colorsVisible: IContextKey<boolean>;
 	/** Moves the keyboard to the selected color. */
 	private focusColor: () => void = () => { };
-	/** The Appearance row of a group, which shows the color and icon choices inline while appearance customization is enabled. */
+	/** The shared name and appearance form, while appearance customization is enabled. */
 	private readonly appearanceRow: HTMLElement;
 	private readonly appearance = this._register(new MutableDisposable<AppearanceEditorWidget>());
 	private readonly foldersTable: WorkbenchTable<IFolderRow>;
@@ -366,7 +366,7 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 				// A new group opens with its default name where the editor shows the appearance choices inline
 				: target.kind === 'newGroup' && configurationService.getValue(AppearanceCustomizationSettings.ENABLED) === true
 					? { name: this.defaultGroupName(), folders: [] }
-					: { name: '', folders: [] };
+					: { name: target.kind === 'new' && configurationService.getValue(AppearanceCustomizationSettings.ENABLED) === true ? localize('workspaceEditor.defaultWorkspaceName', "New Workspace") : '', folders: [] };
 		this.model = new SessionWorkspaceDraftModel(initial, target.kind !== 'new', isEqual);
 		this.initial = this.model.draft;
 		this.initialNameEdited = this.model.nameEdited;
@@ -544,8 +544,13 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 				identityProvider: { getId: (row: IFolderRow) => row.folder.toString() },
 			}));
 		this.foldersTable.style(folderTableStyles);
+		this._register(this.foldersTable.onDidFocus(() => {
+			if (this.foldersTable.length > 0 && this.foldersTable.getFocus().length === 0) {
+				this.foldersTable.focusFirst();
+			}
+		}));
 		// Under the headers, while there is no folder
-		DOM.append(tableContainer, DOM.$('.session-workspace-editor-folders-empty', { style: `top: ${FOLDER_HEADER_HEIGHT}px; height: ${FOLDER_ROW_HEIGHT}px;` }, localize('workspaceEditor.noFolders', "No folders yet")));
+		DOM.append(tableContainer, DOM.$('.session-workspace-editor-folders-empty', { style: `height: ${FOLDER_ROW_HEIGHT}px;` }, localize('workspaceEditor.noFolders', "No folders yet")));
 		// Add Folder, under the folders, where the next one shows, as the Profiles editor's Folders & Workspaces has it
 		this.addFolderBar = this._register(new ActionBar(DOM.append(foldersRow, DOM.$('.session-workspace-editor-add-folder')), {
 			actionViewItemProvider: (action, options) => new AddFolderActionViewItem(action, options),
@@ -616,7 +621,7 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 	}
 
 	get contentWidth(): number {
-		return this.appearance.value ? this.appearance.value.preferredWidth : SESSION_WORKSPACE_EDITOR_WIDTH;
+		return this.appearance.value && this.isGroup ? this.appearance.value.preferredWidth : SESSION_WORKSPACE_EDITOR_WIDTH;
 	}
 
 	private get footerHeight(): number {
@@ -705,7 +710,7 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 	/** Moves the keyboard to the field that the workspace or group still needs, its name or a folder, and says what it needs. */
 	private focusMissingField(): void {
 		if (!this.model.name.trim()) {
-			this.nameInput.focus();
+			this.focus();
 		} else {
 			this.addFolderBar.focus(0);
 		}
@@ -957,7 +962,7 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 
 	/** Uses the shared appearance form when enabled, or the legacy independent pickers otherwise. */
 	private renderAppearance(): void {
-		const inline = this.isGroup && this.configurationService.getValue(AppearanceCustomizationSettings.ENABLED) === true;
+		const inline = this.configurationService.getValue(AppearanceCustomizationSettings.ENABLED) === true;
 		const focusInAppearance = DOM.isAncestorOfActiveElement(this.appearanceRow) || DOM.isAncestorOfActiveElement(this.appearanceFooter);
 		const focusInName = DOM.isAncestorOfActiveElement(this.nameRow);
 		const focusOnSubmit = this.appearance.value?.isSubmitFocused();
@@ -977,7 +982,7 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 		} else if (!this.appearance.value) {
 			this.hideColors();
 			DOM.clearNode(this.appearanceRow);
-			if (this.isNew && !this.model.name.trim()) {
+			if (this.isNew && this.isGroup && !this.model.name.trim()) {
 				this.model.setName(this.defaultGroupName());
 			}
 			const changed = () => {
@@ -985,13 +990,23 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 				this.updateSubmitButton();
 			};
 			this.appearance.value = this.instantiationService.createInstance(AppearanceEditorWidget, this.appearanceRow, this.appearanceFooter, {
-				namePlaceholder: localize('workspaceEditor.groupNamePlaceholder', "Group name"),
-				nameAriaLabel: this.withHelpHint(localize('workspaceEditor.groupName', "Group Name")),
-				defaultIcon: Codicon.folderLibrary,
+				namePlaceholder: this.isGroup ? localize('workspaceEditor.groupNamePlaceholder', "Group name") : localize('workspaceEditor.namePlaceholder', "Workspace name"),
+				nameAriaLabel: this.withHelpHint(this.isGroup
+					? localize('workspaceEditor.groupName', "Group Name")
+					: this.isNew
+						? localize('workspaceEditor.nameAria', "Workspace Name")
+						: localize('workspaceEditor.nameRequiredAria', "Workspace Name, required")),
+				nameRequired: !this.isGroup && !this.isNew,
+				nameDescriptionIds: `${this.missingMessage.id} ${this.duplicateMessage.id}`,
+				submitDescriptionId: this.submitReason.id,
+				defaultIcon: this.isGroup ? Codicon.folderLibrary : getSessionWorkspaceIcon(undefined),
 				submitLabel: this.submitLabel,
+				collapseAppearance: this.isNew,
 				resolveColor: color => getSessionWorkspaceCssColor(color, this.themeService.getColorTheme()),
 				appearance: {
 					targetLabel: this.model.name,
+					// Sessions list headers draw an icon without a color in the description foreground
+					defaultColor: descriptionForeground,
 					appearance: { icon: this.model.icon, color: this.model.color },
 					capabilities: { name: true, customColor: true, emoji: true },
 					palette: APPEARANCE_PRESET_COLORS,
@@ -1010,11 +1025,21 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 						this.model.setIcon(undefined);
 						changed();
 					},
+					resetProperty: property => {
+						if (property === 'color') {
+							this.model.setColor(undefined);
+						} else {
+							this.model.setIcon(undefined);
+						}
+						changed();
+					},
 				},
 				onNameChange: name => {
-					this.model.setName(name);
-					this.nameInput.value = name;
-					changed();
+					if (name !== this.model.name) {
+						this.model.setName(name);
+						this.nameInput.value = name;
+						changed();
+					}
 				},
 				onReset: () => {
 					this.model.setColor(undefined);
@@ -1035,6 +1060,7 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 		}
 		this.renderIconButton();
 		this.updateSubmitButton();
+		this.layoutFolders();
 		this.scrollable.scanDomNode();
 		this._onDidChangeContentHeight.fire();
 	}

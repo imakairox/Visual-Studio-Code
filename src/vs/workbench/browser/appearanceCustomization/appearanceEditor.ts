@@ -160,6 +160,7 @@ export class AppearanceEditor extends EditorPane {
 				...input.options.appearance,
 				apply: patch => change(patch),
 				reset: () => change({ icon: undefined, color: undefined }),
+				resetProperty: property => change({ [property]: undefined }),
 			},
 			onNameChange: name => {
 				if (!updating) {

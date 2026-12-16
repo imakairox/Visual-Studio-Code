@@ -27,6 +27,10 @@
 	height: 32px;
 	font: inherit;
 	cursor: pointer;
+
+	&[hidden] {
+		display: none;
+	}
 }
 
 .appearance-choice,
@@ -34,6 +38,10 @@
 	position: relative;
 	box-sizing: border-box;
 	border-radius: var(--vscode-cornerRadius-small);
+}
+
+.appearance-panel .icon-select-box .icon-container {
+	font-size: var(--vscode-codiconFontSize, 16px);
 }
 
 .appearance-swatch-ink {
@@ -60,11 +68,6 @@
 .appearance-choice:is(:hover, .hovered),
 .appearance-panel .icon-select-box .icon-container:hover {
 	background: var(--vscode-toolbar-hoverBackground);
-}
-
-.appearance-choice[aria-checked='true'],
-.appearance-panel .icon-select-box .icon-container.current {
-	background: var(--vscode-inputOption-activeBackground);
 }
 
 .appearance-panel .icon-select-box .icon-select-icons-container > .icon-container.focused:not(.current, :hover) {
@@ -94,8 +97,12 @@
 	margin-bottom: 0;
 }
 
-.appearance-panel.embedded .appearance-preset-group {
-	justify-content: space-between;
+.appearance-panel.embedded .appearance-row-choices {
+	display: flex;
+	align-items: center;
+	justify-content: flex-start;
+	gap: var(--vscode-spacing-size40, 4px);
+	padding-inline: var(--vscode-spacing-size20, 2px);
 }
 
 .appearance-panel.embedded .appearance-row-header {
@@ -117,15 +124,50 @@
 }
 
 .appearance-panel.embedded .appearance-more {
-	width: auto;
-	height: var(--vscode-spacing-size240);
-	padding-inline: var(--vscode-spacing-size40);
-	gap: var(--vscode-spacing-size40);
 	color: inherit;
+	margin-inline-start: auto;
 }
 
-.appearance-panel.embedded .appearance-more[aria-expanded='true'] .codicon {
-	transform: rotate(180deg);
+.appearance-panel.embedded .appearance-icon-presets .appearance-row-choices {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) 32px;
+	row-gap: var(--vscode-spacing-size80);
+	align-items: center;
+}
+
+.appearance-panel.embedded .appearance-icon-presets .appearance-preset-group {
+	grid-column: 1;
+	grid-row: 1;
+	min-width: 0;
+}
+
+.appearance-panel.embedded .appearance-icon-presets .appearance-more {
+	grid-column: 2;
+	grid-row: 1;
+}
+
+/* The reused select box's search and catalog participate in the host row's grid. */
+.appearance-panel .appearance-icon-section,
+.appearance-panel .appearance-icon-section :is(.appearance-icon-search, .appearance-icons, .icon-select-box, .icon-select-box-container, .icon-select-input-container) {
+	display: contents;
+}
+
+.appearance-panel .appearance-icon-section .monaco-inputbox {
+	grid-column: 1;
+	grid-row: 1;
+	min-width: 0;
+}
+
+.appearance-panel .appearance-icon-section .monaco-scrollable-element {
+	grid-column: 1 / -1;
+	grid-row: 2;
+	min-width: 0;
+}
+
+.appearance-panel .appearance-icon-section .appearance-emoji-hint {
+	grid-column: 1 / -1;
+	grid-row: 3;
+	margin: 0;
 }
 
 .appearance-panel.embedded > .appearance-icon-presets {
@@ -138,6 +180,10 @@
 
 .appearance-editor-choices {
 	margin-top: var(--vscode-spacing-size120);
+
+	&[hidden] {
+		display: none;
+	}
 }
 
 /* The form owns one inset for its sides and bottom, in every host; the compact modal header's height supplies the space above it */
@@ -152,6 +198,7 @@
 
 .monaco-inputbox.appearance-editor-name-field {
 	display: flex;
+	align-items: center;
 
 	> .ibwrapper {
 		flex: 1;
@@ -166,6 +213,29 @@
 	justify-content: center;
 	width: var(--vscode-spacing-size240);
 	min-height: var(--vscode-spacing-size240);
+}
+
+.monaco-inputbox.appearance-editor-name-field > .monaco-custom-toggle.appearance-editor-disclosure {
+	align-self: stretch;
+	width: calc(var(--vscode-spacing-size240) + var(--vscode-strokeThickness));
+	height: auto;
+	margin: 0;
+	padding: 0;
+	border: 0;
+	border-inline-end: var(--vscode-strokeThickness) solid var(--monaco-custom-toggle-border-color, var(--vscode-input-border, var(--vscode-widget-border, var(--vscode-menu-separatorBackground, transparent))));
+	border-radius: 0;
+	border-start-start-radius: calc(var(--vscode-cornerRadius-small) - var(--vscode-strokeThickness));
+	border-end-start-radius: calc(var(--vscode-cornerRadius-small) - var(--vscode-strokeThickness));
+
+	&:focus-visible {
+		outline: var(--vscode-strokeThickness) solid var(--vscode-focusBorder);
+		outline-offset: calc(-1 * var(--vscode-strokeThickness));
+	}
+}
+
+.monaco-workbench:is(.hc-black, .hc-light) .monaco-inputbox.appearance-editor-name-field > .appearance-editor-disclosure:hover:not(:focus-visible, .disabled) {
+	outline: var(--vscode-strokeThickness) dashed var(--vscode-contrastActiveBorder);
+	outline-offset: calc(-1 * var(--vscode-strokeThickness));
 }
 
 .appearance-editor-footer {
@@ -213,24 +283,8 @@
 	outline-offset: var(--vscode-strokeThickness, 1px);
 }
 
-.appearance-panel .appearance-icon-search > :not(.appearance-icons) {
-	margin-inline: var(--vscode-spacing-size40);
-}
-
 .appearance-panel.appearance-combined-panel > .appearance-color-section {
 	padding: var(--vscode-spacing-size80) 0 0;
-}
-
-.appearance-panel.appearance-combined-panel > .appearance-icon-section {
-	display: flex;
-	flex-direction: column;
-	min-height: 0;
-}
-
-.appearance-panel.appearance-combined-panel .appearance-icon-search {
-	display: flex;
-	flex-direction: column;
-	min-height: 0;
 }
 
 /* More shows its section as open in high contrast, where the section has no fill to set it apart */
@@ -338,22 +392,6 @@
 	left: -1px;
 	width: calc(100% + 2px);
 	height: 3px;
-}
-
-/* IconSelectBox's outer gutters must not make the panel scroll sideways. */
-.appearance-panel .appearance-icon-search {
-	overflow-x: clip;
-}
-
-/* IconSelectBox insets its search and grid by 15px; pull it out so they align with the panel's other content */
-.appearance-panel .appearance-icons {
-	min-height: 0;
-	margin-inline: -15px;
-}
-
-/* Below the divider, the search starts as far down as the hex color: IconSelectBox adds 10px above it */
-.appearance-panel.appearance-combined-panel .appearance-icons {
-	margin-top: calc(var(--vscode-spacing-size40) - 10px);
 }
 
 .appearance-panel.appearance-combined-panel .appearance-color-editor {
