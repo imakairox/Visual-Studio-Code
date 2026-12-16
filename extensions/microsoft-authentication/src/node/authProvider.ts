@@ -209,6 +209,20 @@ export class MsalAuthProvider implements AuthenticationProvider {
 			return allSessions;
 		}
 
+		// Creating an empty client writes its ID to secret storage and can prompt for the Linux keyring.
+		if (process.platform === 'linux' && this._publicClientManager.getAll().length === 0) {
+			let keys: string[] | undefined;
+			try {
+				keys = await this._context.secrets.keys();
+			} catch (e) {
+				this._logger.warn('[getSessions] Could not list secret keys, falling back to client lookup', e);
+			}
+			if (keys?.length === 0 && !getNativeBrokerOptions(scopeData.clientId, this._logger)) {
+				this._logger.info(`[getSessions] [${scopeData.scopeStr}] no cached clients or broker`);
+				return [];
+			}
+		}
+
 		const resource = options?.resource;
 		const cachedPca = await this._publicClientManager.getOrCreate(scopeData.clientId);
 		const sessions = await this.getAllSessionsForPca(cachedPca, scopeData, options?.account, resource);
