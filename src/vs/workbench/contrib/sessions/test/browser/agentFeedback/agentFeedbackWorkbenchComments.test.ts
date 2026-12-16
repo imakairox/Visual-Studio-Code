@@ -28,7 +28,7 @@ import { createAgentHostResourceUriMapper, LOCAL_AGENT_HOST_AUTHORITY, toAgentHo
 import { IAgentConnection } from '../../../../../../platform/agentHost/common/agentService.js';
 import { agentHostConnectionKinds } from '../../../../../../platform/agentHost/test/common/testAgentHostResourceUriMappers.js';
 import { CommandsRegistry } from '../../../../../../platform/commands/common/commands.js';
-import { IConfigurationChangeEvent } from '../../../../../../platform/configuration/common/configuration.js';
+
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { IContext } from '../../../../../../platform/contextkey/common/contextkey.js';
 import { ServiceCollection } from '../../../../../../platform/instantiation/common/serviceCollection.js';
@@ -40,7 +40,6 @@ import { ChatContextKeys } from '../../../../chat/common/actions/chatContextKeys
 import { ICommentController, ICommentService } from '../../../../comments/browser/commentService.js';
 import { CommentController } from '../../../../comments/browser/commentsController.js';
 import { CommentContextKeys } from '../../../../comments/common/commentContextKeys.js';
-import { AGENTS_WINDOW_EDITOR_COMMENTS_SETTING } from '../../../../comments/common/commentsConfiguration.js';
 import { MultiDiffEditorInput } from '../../../../multiDiffEditor/browser/multiDiffEditorInput.js';
 import { MultiDiffEditorItem } from '../../../../multiDiffEditor/browser/multiDiffSourceResolverService.js';
 import { SessionChangesEditorInput } from '../../../../sessionChanges/browser/sessionChangesEditorInput.js';
@@ -269,34 +268,17 @@ suite('Agent Feedback Workbench Comments', () => {
 		return (await contribution.getDocumentComments(target)).threads;
 	}
 
-	test('registers the comment controller only while the setting is enabled', async () => {
+	test('registers the comment controller, also again after all controllers are unregistered, until disposed', () => {
 		const log: string[] = [];
 		const { commentService, unregisterAll } = createCommentService(log);
 		const { feedbackService } = createFeedbackService();
 		const { codeReviewService } = createCodeReviewService();
-		const configurationService = new TestConfigurationService({ [AGENTS_WINDOW_EDITOR_COMMENTS_SETTING]: false });
-		const setEnabled = (enabled: boolean) => {
-			log.push(enabled ? 'enable' : 'disable');
-			configurationService.setUserConfiguration(AGENTS_WINDOW_EDITOR_COMMENTS_SETTING, enabled);
-			configurationService.onDidChangeConfigurationEmitter.fire(upcastPartial<IConfigurationChangeEvent>({ affectsConfiguration: key => key === AGENTS_WINDOW_EDITOR_COMMENTS_SETTING }));
-		};
-		const contribution = createContribution(commentService, feedbackService, codeReviewService, configurationService);
+		const contribution = createContribution(commentService, feedbackService, codeReviewService, new TestConfigurationService());
 
 		unregisterAll();
-		setEnabled(true);
-		await contribution.createCommentThreadTemplate(resource, new Range(1, 1, 1, 1));
-		unregisterAll();
-		setEnabled(false);
-		setEnabled(true);
-		const reenabledCommentInfo = await contribution.getDocumentComments(resource);
+		contribution.dispose();
 
-		assert.deepStrictEqual({
-			log,
-			reenabledThreads: reenabledCommentInfo.threads,
-		}, {
-			log: ['unregisterAll', 'enable', 'register', 'unregisterAll', 'register', 'disable', 'unregister', 'enable', 'register'],
-			reenabledThreads: [],
-		});
+		assert.deepStrictEqual(log, ['register', 'unregisterAll', 'register', 'unregister']);
 	});
 
 	test('adapts agent feedback to comment threads', async () => {
@@ -323,7 +305,7 @@ suite('Agent Feedback Workbench Comments', () => {
 			},
 		]);
 		const { codeReviewService } = createCodeReviewService();
-		const configurationService = new TestConfigurationService({ [AGENTS_WINDOW_EDITOR_COMMENTS_SETTING]: true });
+		const configurationService = new TestConfigurationService();
 		const contribution = createContribution(commentService, feedbackService, codeReviewService, configurationService);
 
 		const commentInfo = await contribution.getDocumentComments(resource);
@@ -391,7 +373,7 @@ suite('Agent Feedback Workbench Comments', () => {
 		const input = store.add(instantiationService.createInstance(SessionChangesEditorInput, URI.parse('test:changes')));
 		const { feedbackService, setFeedback } = createFeedbackService();
 		const { codeReviewService } = createCodeReviewService();
-		const configuration = new TestConfigurationService({ [AGENTS_WINDOW_EDITOR_COMMENTS_SETTING]: true });
+		const configuration = new TestConfigurationService();
 		const contribution = createContribution(createCommentService().commentService, feedbackService, codeReviewService, configuration, { editors: [input] });
 		// The tab resolves after feedback is already in use, and can change its changeset without reopening.
 		await contribution.getDocumentComments(resource);
@@ -427,7 +409,7 @@ suite('Agent Feedback Workbench Comments', () => {
 
 	test('offers feedback only on the modified snapshot of a standalone diff and anchors it to the file on its host', async () => {
 		const hostFile = URI.parse('file:///repo/example.ts');
-		const configuration = new TestConfigurationService({ [AGENTS_WINDOW_EDITOR_COMMENTS_SETTING]: true });
+		const configuration = new TestConfigurationService();
 		const { codeReviewService } = createCodeReviewService();
 		for (const { name, resourceUris, toClient } of agentHostConnectionKinds) {
 			const authority = resourceUris.connectionAuthority ?? LOCAL_AGENT_HOST_AUTHORITY;
@@ -472,7 +454,7 @@ suite('Agent Feedback Workbench Comments', () => {
 			new MultiDiffEditorItem(deleted, undefined, deletedFile),
 		], false));
 		const { feedbackService } = createFeedbackService();
-		const configuration = new TestConfigurationService({ [AGENTS_WINDOW_EDITOR_COMMENTS_SETTING]: true });
+		const configuration = new TestConfigurationService();
 		const contribution = createContribution(createCommentService().commentService, feedbackService, createCodeReviewService().codeReviewService, configuration, { editors: [input] });
 		await addDiffFeedback(contribution, modified);
 		const deletedThreads = await addDiffFeedback(contribution, deleted);
@@ -497,7 +479,7 @@ suite('Agent Feedback Workbench Comments', () => {
 			kind: PRReviewStateKind.Loaded, incompletePullRequests: [],
 			comments: [{ id: 'review', pullRequest: { owner: 'owner', repo: 'repo', number: 1, uri: URI.parse('https://github.com/owner/repo/pull/1') }, uri: resource, range, body: 'Review', author: 'reviewer' }],
 		}, undefined);
-		const configuration = new TestConfigurationService({ [AGENTS_WINDOW_EDITOR_COMMENTS_SETTING]: true });
+		const configuration = new TestConfigurationService();
 		const contribution = createContribution(createCommentService().commentService, feedbackService, codeReviewService, configuration);
 		changes.push({ uri: resource, originalUri: original, modifiedUri: modified, insertions: 1, deletions: 1 });
 		const before = await contribution.getDocumentComments(original);
@@ -519,7 +501,7 @@ suite('Agent Feedback Workbench Comments', () => {
 		const feedback: IAgentFeedback = { id: 'feedback', text: 'Please change this', resourceUri: resource, range: new Range(2, 1, 2, 5), sessionResource, kind: AgentFeedbackKind.UserReview, state: AgentFeedbackState.Accepted };
 		const { feedbackService, setFeedback } = createFeedbackService([feedback]);
 		const { codeReviewService } = createCodeReviewService();
-		const configurationService = new TestConfigurationService({ [AGENTS_WINDOW_EDITOR_COMMENTS_SETTING]: true });
+		const configurationService = new TestConfigurationService();
 		const contribution = createContribution(commentService, feedbackService, codeReviewService, configurationService);
 
 		const [thread] = (await contribution.getDocumentComments(resource)).threads;
@@ -557,7 +539,7 @@ suite('Agent Feedback Workbench Comments', () => {
 			{ id: 'mirrored', text: 'Use a helper', resourceUri: resource, range: new Range(5, 1, 5, 5), sessionResource, kind: AgentFeedbackKind.PRReview, sourcePRReviewCommentId: 'mirroredReview', sourcePRReviewCommentAuthor: 'reviewer', state: AgentFeedbackState.Created },
 		], new Set(['resolved']));
 		const { codeReviewService, prReviewState } = createCodeReviewService();
-		const configurationService = new TestConfigurationService({ [AGENTS_WINDOW_EDITOR_COMMENTS_SETTING]: true });
+		const configurationService = new TestConfigurationService();
 		const contribution = createContribution(commentService, feedbackService, codeReviewService, configurationService);
 
 		// Navigation reveals a comment while its editor is still opening, before its thread exists.
@@ -621,7 +603,7 @@ suite('Agent Feedback Workbench Comments', () => {
 			incompletePullRequests: [],
 			comments: [{ id: 'review', pullRequest: { owner: 'owner', repo: 'repo', number: 1, uri: URI.parse('https://github.com/owner/repo/pull/1') }, uri: resource, range: new Range(6, 1, 6, 1), body: 'Use a constant', author: 'reviewer' }],
 		}, undefined);
-		const configurationService = new TestConfigurationService({ [AGENTS_WINDOW_EDITOR_COMMENTS_SETTING]: true });
+		const configurationService = new TestConfigurationService();
 		const contribution = createContribution(commentService, feedbackService, codeReviewService, configurationService);
 		const instantiationService = store.add(new TestInstantiationService(new ServiceCollection([ICommentService, commentService])));
 
@@ -721,7 +703,7 @@ suite('Agent Feedback Workbench Comments', () => {
 				return [];
 			}
 		}();
-		const configurationService = new TestConfigurationService({ [AGENTS_WINDOW_EDITOR_COMMENTS_SETTING]: true });
+		const configurationService = new TestConfigurationService();
 		const contribution = createContribution(commentService, feedbackService, codeReviewService, configurationService, { models: textModelService, codeEditors: editorService });
 
 		// Clicking the gutter of a line without a selection comments on an empty range at its start.
@@ -740,7 +722,7 @@ suite('Agent Feedback Workbench Comments', () => {
 		const { commentService } = createCommentService();
 		const { feedbackService, setFileSession, addedFeedbackSessions } = createFeedbackService();
 		const { codeReviewService } = createCodeReviewService();
-		const configurationService = new TestConfigurationService({ [AGENTS_WINDOW_EDITOR_COMMENTS_SETTING]: true });
+		const configurationService = new TestConfigurationService();
 		const contribution = createContribution(commentService, feedbackService, codeReviewService, configurationService);
 		const startThenMoveFile = async (text: string, from: URI, to: URI | undefined) => {
 			setFileSession(from);
@@ -798,7 +780,7 @@ suite('Agent Feedback Workbench Comments', () => {
 				return [editor];
 			}
 		}();
-		const configurationService = new TestConfigurationService({ [AGENTS_WINDOW_EDITOR_COMMENTS_SETTING]: true, [AGENTS_WINDOW_PR_COMMENTS_SETTING]: false });
+		const configurationService = new TestConfigurationService({ [AGENTS_WINDOW_PR_COMMENTS_SETTING]: false });
 		const contribution = createContribution(commentService, feedbackService, codeReviewService, configurationService, { models: textModelService, codeEditors: editorService });
 		const notificationService = new class extends mock<INotificationService>() {
 			override warn(message: string): void {
@@ -939,7 +921,7 @@ suite('Agent Feedback Workbench Comments', () => {
 				return [editor];
 			}
 		}();
-		const configurationService = new TestConfigurationService({ [AGENTS_WINDOW_EDITOR_COMMENTS_SETTING]: true, [AGENTS_WINDOW_PR_COMMENTS_SETTING]: true });
+		const configurationService = new TestConfigurationService({ [AGENTS_WINDOW_PR_COMMENTS_SETTING]: true });
 		const contribution = createContribution(commentService, feedbackService, codeReviewService, configurationService, { models: textModelService, codeEditors: editorService });
 		const open = (line: number) => {
 			void contribution.createCommentThreadTemplate(resource, new Range(line, 1, line, 1));
