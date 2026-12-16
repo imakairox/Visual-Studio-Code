@@ -2478,6 +2478,7 @@ export interface RemoteAgentHostDto {
 	readonly name: string;
 	readonly address: string;
 	readonly connectionToken?: string;
+	readonly sharesFileSystem?: boolean;
 }
 
 export interface MainThreadRemoteAgentHostsShape extends IDisposable {
